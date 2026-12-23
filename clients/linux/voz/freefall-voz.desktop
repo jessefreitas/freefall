@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Freefall Voz
+Comment=Liga e desliga a conversa por voz com o PC
+Exec=@HOME@/.local/bin/falar
+Icon=freefall-voz
+Terminal=false
+Categories=Utility;
+Keywords=voz;falar;computador;freefall;

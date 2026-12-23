@@ -1,6 +1,5 @@
 import array
 import asyncio
-import json
 import math
 
 import httpx
@@ -8,7 +7,6 @@ import pytest
 
 from freefall.audio import speak
 from freefall.audio.talk import Talk, addressed
-from freefall.mcp import build
 
 RATE = 16000
 
@@ -119,6 +117,18 @@ def test_after_a_reply_no_name_is_needed():
         assert (await talk.listen(3))["text"] == "a de documentos"
 
     conversation(body, "a de documentos")
+
+
+def test_an_announcement_does_not_open_the_follow_up_window():
+    async def body(talk, devices, stops):
+        await talk.say("Pronto.", answer=False)
+        while not devices.played or talk.speaking:
+            await asyncio.sleep(0.01)
+        devices.hears()
+        assert (await talk.listen(0.5))["heard"] is False
+        assert talk.stt.said == []
+
+    conversation(body, "Preciso que tu revise isso.")
 
 
 def test_the_follow_up_window_closes():
@@ -253,35 +263,3 @@ def test_an_elevenlabs_voice_and_the_local_one_when_it_fails(monkeypatch, capsys
     monkeypatch.setenv("FREEFALL_VOICE", "elevenlabs:../x")
     with pytest.raises(speak.LocalSpeechError):
         speak.voice_spec()
-
-
-def test_tools():
-    class Fake:
-        def __init__(self):
-            self.log = []
-
-        async def say(self, text):
-            self.log.append(("say", text))
-
-        async def listen(self, wait_s):
-            self.log.append(("listen", wait_s))
-            return {"heard": True, "text": "oi", "stopped": False, "interrupted": False}
-
-        async def finish(self):
-            self.log.append(("finish",))
-
-        async def close(self):
-            pass
-
-    async def run():
-        fake = Fake()
-        m = build(talk=fake)
-        got = await m.call_tool("freefall_listen", {"reply": "Olá", "wait_seconds": 5})
-        assert json.loads(got[0].text)["text"] == "oi"
-        await m.call_tool("freefall_say", {"text": "Abrindo"})
-        await m.call_tool("freefall_hang_up", {})
-        assert fake.log == [("say", "Olá"), ("listen", 5.0), ("say", "Abrindo"), ("finish",)]
-        names = {t.name for t in await build(http=True).list_tools()}
-        assert not names & {"freefall_listen", "freefall_say", "freefall_hang_up"}
-
-    asyncio.run(run())

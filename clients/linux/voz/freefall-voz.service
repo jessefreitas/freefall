@@ -1,0 +1,15 @@
+[Unit]
+Description=Freefall Voz: conversa por voz com o PC (ligar e desligar: falar)
+After=graphical-session.target pipewire-pulse.service
+PartOf=graphical-session.target
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+ExecStart=%h/.local/bin/falar servico
+Environment=PYTHONUNBUFFERED=1
+# O programa se despede primeiro (fecha o microfone e o som); só depois o resto é encerrado.
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15

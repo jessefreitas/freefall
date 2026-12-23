@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# freefall share PROCESS: let Freefall see and use one window of this computer, for example
+#   freefall share gnome-calculator
+# Opens the app when it is not running and it has a menu entry. The desktop asks which window to
+# share, and Freefall keeps it until `freefall stop`, or until what started it ends.
+set -euo pipefail
+SELF=${APPIMAGE:?run this as: freefall share}
+APP=${1:?share needs a process name}
+running() { pgrep -n -u "$(id -u)" -x -- "${APP:0:15}"; }
+if ! running >/dev/null; then
+  # Only programs with a menu entry: a name must not be able to run just any command.
+  ENTRY=$(grep -lsE -- "^Exec=([^ ]*/)?${APP//[^A-Za-z0-9._-]/}( |\$)" ~/.local/share/applications/*.desktop /usr/share/applications/*.desktop /var/lib/snapd/desktop/applications/*.desktop | head -n 1) || true
+  [ -n "$ENTRY" ] || { echo "error: $APP is not running and has no menu entry" >&2; exit 1; }
+  ENTRY=${ENTRY##*/}
+  setsid gtk-launch "${ENTRY%.desktop}" >/dev/null 2>&1 </dev/null &
+  for _ in $(seq 20); do running >/dev/null && break; sleep 0.5; done
+fi
+PID=$(running) || { echo "error: $APP did not open" >&2; exit 1; }
+"$SELF" stop >/dev/null 2>&1 || true
+mkdir -p ~/.freefall
+LOG=~/.freefall/share.log
+FREEFALL_PROVIDER=fake:demo setsid "$SELF" --serve --yes --mode background --private "pid:$PID" --seconds 14400 >"$LOG" 2>&1 </dev/null &
+CLIENT=$!
+for _ in $(seq 100); do
+  if grep -q '^serving' "$LOG"; then
+    echo "Sharing the window that was picked. Observe it before acting: it is meant to be $APP."
+    exit 0
+  fi
+  kill -0 "$CLIENT" 2>/dev/null || break
+  sleep 1
+done
+kill "$CLIENT" 2>/dev/null || true
+grep '^error' "$LOG" >&2 || echo "error: no window was shared" >&2
+exit 1

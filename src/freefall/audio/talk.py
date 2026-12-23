@@ -61,10 +61,11 @@ class Talk:
         self.name = os.environ.get("FREEFALL_WAKE_WORD", "") if name is None else name
         self.devices, self.stt, self.synthesize, self.clock = devices, stt, synthesize, clock
         self.heard: asyncio.Queue[dict] = asyncio.Queue()
-        self.replies: asyncio.Queue[str] = asyncio.Queue()
+        self.replies: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
         self.speaking = False
         self.interrupted = False
         self.reply = ""  # the last one spoken
+        self.answering = True  # whether it answers somebody
         self.open_until = 0.0  # the follow-up window
         self.wanted_at = 0.0  # when the agent last asked to listen
         self.waiting = 0
@@ -109,12 +110,12 @@ class Talk:
             await asyncio.sleep(0.05)
         await self.close()
 
-    async def say(self, text: str) -> None:
-        """Queue a spoken line and return at once."""
+    async def say(self, text: str, *, answer: bool = True) -> None:
+        """Queue a spoken line and return at once. After an answer, no name is needed for a while."""
         if speak.speakable(text):
             await self.start()
             self.interrupted = False
-            self.replies.put_nowait(text)
+            self.replies.put_nowait((text, answer))
 
     async def listen(self, wait_s: float) -> dict:
         """The next thing said to us. Waiting starts when the reply was heard."""
@@ -154,8 +155,8 @@ class Talk:
 
     async def _speak(self) -> None:
         while True:
-            text = await self.replies.get()
-            self.speaking, self.interrupted, self.reply = True, False, text
+            text, answer = await self.replies.get()
+            self.speaking, self.interrupted, self.reply, self.answering = True, False, text, answer
             try:
                 parts = self.synthesize(text)
                 while not self.interrupted:
@@ -167,7 +168,8 @@ class Talk:
                 print(f"spoken reply failed: {type(exc).__name__}", file=sys.stderr, flush=True)
             finally:
                 self.speaking = False
-                self.open_until = self.clock() + FOLLOW_UP_S
+                if answer:
+                    self.open_until = self.clock() + FOLLOW_UP_S
 
     async def _hear(self) -> None:
         vad, cut, over_reply, follow_up, next_look = None, False, False, False, 0.0
@@ -183,7 +185,7 @@ class Talk:
                 for event in vad.feed(pcm, emit_speech=False):
                     if event.kind == "start":
                         cut, over_reply, next_look = False, self.speaking, BARGE_IN_S
-                        follow_up = self.speaking or self.clock() < self.open_until
+                        follow_up = self.clock() < self.open_until or (self.speaking and self.answering)
                     elif heard_speech(event.pcm, rate):
                         await self._understood(event.pcm, rate, cut, over_reply, follow_up)
                 # The echo canceller lets some of a reply through, mostly at its

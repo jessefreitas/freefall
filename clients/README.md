@@ -89,7 +89,7 @@ before a run is removed when the run starts, so it never stops a new run.
 Ctrl+C in the client's terminal also ends the run. Esc twice on X11 and the
 stop shortcut on Wayland keep working as before, next to it, and if any of
 these watchers ends, the run stops. The Linux client itself sends no voice.
-In `freefall talk` a spoken "stop" stops the client through the brain.
+In `freefall talk` a spoken "stop" runs `freefall stop`.
 
 Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and
@@ -194,13 +194,22 @@ Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
 
 ## Talking on Linux (`freefall talk`)
 
-A spoken conversation with Claude Code, which acts through Freefall's MCP
-server. Claude Code keeps its own sign-in; Freefall never sees it.
+One background process, with no terminal and no window: speak with this
+computer, and Claude Code, kept running behind it with its own sign-in, acts
+through Freefall's MCP server (`audio/companion.py`). Freefall never sees that
+sign-in, and nothing reaches the agent until somebody calls. Run it in a
+terminal, or as a user service. Say "turn off" ("desligar") to end it.
 
+- **Permission.** Anybody in the room can speak, so every shell command of the
+  agent is checked, whatever your Claude Code rules allow. Those that start with
+  an entry of `FREEFALL_TALK_COMMANDS` (separated by `;`) run. Any other, and
+  any click or key, opens a dialog that has to be clicked; no answer in a
+  minute is a no.
+- **Your windows.** Ask for one ("open the calculator"). The agent runs
+  `freefall share PROCESS`, and the desktop asks which window to share.
 - **Hearing.** `parec` records, the VAD in `audio/vad.py` cuts requests, and a
   model on this computer (`parakeet:v3`) writes them down. The microphone stays
-  open during the conversation and closes with it, or after three minutes in
-  which the agent did not listen.
+  open until you turn it off.
 - **The name.** Only a request that starts with `FREEFALL_WAKE_WORD`
   ("computador"), or follows a reply within 12 seconds, goes to the agent.
   Everything else is dropped in `audio/talk.py`.
@@ -213,6 +222,6 @@ server. Claude Code keeps its own sign-in; Freefall never sees it.
   the microphone is ignored while Freefall talks.
 - **Stopping.** "Stop" ("pare") needs no name.
 
-Set up: `sudo apt install espeak-ng pulseaudio-utils`, build the AppImage with
+Set up: `sudo apt install espeak-ng pulseaudio-utils zenity`, build the AppImage with
 `FREEFALL_BRAIN_EXTRAS=local-stt`, then `freefall speech-model install` and
 `freefall speech-model install piper:pt-br-cadu`.

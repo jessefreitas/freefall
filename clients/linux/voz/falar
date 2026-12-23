@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# falar — liga e desliga a conversa por voz com o PC, sem terminal: Freefall ouve e fala,
+# o claude-omniforge pensa escondido, a VM do NOCA faz o trabalho pesado.
+#   falar            liga se está desligado, desliga se está ligado (é o ícone "Freefall Voz")
+#   falar ligar | desligar | estado | log
+# Chame por "computador". Por voz, "computador, desligar" também desliga.
+set -u
+S=freefall-voz.service
+V=vm-1798053076283330603
+aviso() { notify-send -a Freefall -i freefall-voz "$1" "${2:-}" 2>/dev/null || true; echo "$1 ${2:-}"; }
+desde() { journalctl --user -u "$S" --since "@$INICIO" -o cat 2>/dev/null; }
+
+case "${1:-alternar}" in
+alternar) if systemctl --user is-active -q "$S"; then exec "$0" desligar; else exec "$0" ligar; fi ;;
+ligar)
+	systemctl --user is-active -q "$S" && { aviso "Freefall já está ligado" "Diga: computador, …"; exit 0; }
+	INICIO=$(date +%s)
+	systemctl --user reset-failed "$S" 2>/dev/null
+	systemctl --user start "$S"
+	for _ in $(seq 60); do
+		desde | grep -q '^listening' && { aviso "Freefall ligado" "Diga: computador, …"; exit 0; }
+		systemctl --user is-active -q "$S" || break
+		sleep 0.5
+	done
+	aviso "Freefall não ligou" "$(desde | grep -i 'error' | tail -n 1)"
+	exit 1
+	;;
+desligar) systemctl --user stop "$S"; aviso "Freefall desligado" "O microfone foi fechado." ;;
+estado) systemctl --user is-active "$S" ;;
+log) journalctl --user -u "$S" -o short -n "${2:-40}" --no-pager ;;
+servico) # usado pelo systemd
+	export PATH="$HOME/.local/bin:/snap/bin:$PATH"
+	export FREEFALL_AGENT="$HOME/.local/bin/claude-omniforge"
+	# Voz Randel (ElevenLabs; o texto das respostas vai para lá). Voz local: FREEFALL_VOICE=piper:pt-br-cadu
+	export FREEFALL_VOICE="${FREEFALL_VOICE:-elevenlabs:jkiD8IhCU1i2V7VvmNwi}"
+	export FREEFALL_ELEVENLABS_KEY_FILE="${FREEFALL_ELEVENLABS_KEY_FILE:-$HOME/.config/jarvis-voice/elevenlabs.key}"
+	# Só estes comandos rodam sem perguntar; qualquer outro abre Permitir/Negar na tela.
+	export FREEFALL_TALK_COMMANDS="noca task view;noca task send;noca task session status;noca task session start claude;noca sandbox tools;noca vm list;noca vm services start $V;multipass start $V"
+	export FREEFALL_TALK_PROMPT="Fale sempre em português do Brasil. Há dois lugares para agir, e eles se completam. A VM isolada do NOCA, sandbox 'claude' (skill noca-cli: noca task view claude, noca task send claude ...), é o padrão para pesquisar na web, usar terminal, mexer em arquivos e qualquer coisa arriscada ou demorada; junte várias ações numa chamada só. Terminal da VM, sem precisar consultar ajuda: noca task send claude --service terminal --method POST --path /command/execute --json '{\"command\":\"...\",\"timeout\":30}'. Ver a tela da VM: noca task view claude. O computador da pessoa, pelo freefall share, é para quando ela falar de um aplicativo ou janela dela. Se a sessão da VM tiver acabado: noca task session start claude. Se a VM estiver desligada: multipass start $V e depois noca vm services start $V."
+	exec "$HOME/.local/bin/freefall" talk
+	;;
+*) sed -n '2,6p' "$0"; exit 2 ;;
+esac

@@ -62,7 +62,7 @@ mkdir -p "$APPDIR/usr/bin"
 install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/freefall-linux"
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
 mkdir -p "$APPDIR/usr/share/freefall"
-install -m 0755 "$ROOT/clients/linux/packaging/talk" "$APPDIR/usr/share/freefall/talk"
+install -m 0755 "$ROOT/clients/linux/packaging/share" "$APPDIR/usr/share/freefall/share"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"
 if [ -n "$FEATURES" ]; then

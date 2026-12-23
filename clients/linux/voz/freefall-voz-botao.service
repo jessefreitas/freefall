@@ -1,0 +1,12 @@
+[Unit]
+Description=Botão do Freefall Voz na barra de cima
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/share/freefall/voz/botao.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

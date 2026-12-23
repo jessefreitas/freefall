@@ -66,7 +66,8 @@ case "${1:-}" in
   client) shift; need_pipewire; exec "$CLIENT" --brain "$BRAIN_URL" "$@" ;;
   mcp) shift; exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall"; sys.exit(main())' mcp "$@" ;;
   speech-model) exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall"; sys.exit(main())' "$@" ;;
-  talk) shift; exec "$HERE/usr/share/freefall/talk" "$@" ;;
+  talk) shift; exec "$PY" -I -c 'import sys; from freefall.audio.companion import main; sys.exit(main(sys.argv[1:]))' "$@" ;;
+  share) shift; exec "$HERE/usr/share/freefall/share" "$@" ;;
   # Only writes the stop file: no brain is started and no screen is opened
   # (the client binary still needs PipeWire's library to load).
   stop) shift; need_pipewire; exec "$CLIENT" stop "$@" ;;
