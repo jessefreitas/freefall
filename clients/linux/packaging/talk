@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# freefall talk: a spoken conversation with Claude Code, which acts through Freefall.
+#
+#   freefall talk                    talk; no window of this computer is shared
+#   freefall talk --window PROCESS   also share one open window, for example
+#                                    --window gnome-calculator
+#   further arguments go to the agent
+#
+# FREEFALL_AGENT        the Claude Code command (claude)
+# FREEFALL_WAKE_WORD    the name that opens a request (computador); empty: hear everything
+# FREEFALL_VOICE        the voice of the replies (piper:pt-br-cadu, or elevenlabs:<voice id> with
+#                       ELEVENLABS_API_KEY or FREEFALL_ELEVENLABS_KEY_FILE)
+# FREEFALL_MICROPHONE, FREEFALL_SPEAKER  device names from `pactl list short sources` / `sinks`
+# FREEFALL_TALK_PROMPT  more instructions for the agent
+# FREEFALL_TALK_TOOLS   more tools it may use without asking, comma separated
+#
+# Claude Code keeps its own sign-in and its own permission prompts: speech can
+# come from anybody in the room, so this never runs with permissions off.
+set -euo pipefail
+SELF=${APPIMAGE:?run this as: freefall talk}
+AGENT=${FREEFALL_AGENT:-claude}
+export FREEFALL_WAKE_WORD="${FREEFALL_WAKE_WORD-computador}"
+command -v "$AGENT" >/dev/null || { echo "error: $AGENT was not found. Install Claude Code, or set FREEFALL_AGENT." >&2; exit 1; }
+WORK=$(mktemp -d)
+CLIENT=
+cleanup() {
+  [ -z "$CLIENT" ] || "$SELF" stop >/dev/null 2>&1 || true
+  rm -f "$WORK/mcp.json" "$WORK/client.log"
+  rmdir "$WORK" 2>/dev/null || true
+}
+trap cleanup EXIT
+SCREEN="No window of this computer is shared: do not use freefall_observe or freefall_act."
+if [ "${1:-}" = "--window" ]; then
+  APP=${2:?--window needs a process name}
+  shift 2
+  PID=$(pgrep -n -u "$(id -u)" -x -- "${APP:0:15}") || { echo "error: open $APP first" >&2; exit 1; }
+  echo "In the desktop's dialog, pick the window of $APP."
+  FREEFALL_PROVIDER=fake:demo "$SELF" --serve --yes --mode background --private "pid:$PID" --seconds 14400 \
+    >"$WORK/client.log" 2>&1 </dev/null &
+  CLIENT=$!
+  for _ in $(seq 120); do
+    grep -q '^serving' "$WORK/client.log" && break
+    kill -0 "$CLIENT" 2>/dev/null || break
+    sleep 1
+  done
+  grep -q '^serving' "$WORK/client.log" || { grep '^error' "$WORK/client.log" >&2 || echo "error: Freefall did not connect" >&2; exit 1; }
+  # On Wayland the portal does not say whose window was picked.
+  SCREEN="The user shared one window, meant to be $APP. Before the first freefall_act call freefall_observe and check that the picture is $APP. If it is not, call freefall_stop, say so, and do not act on it."
+fi
+json_text() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+printf '{"mcpServers":{"freefall":{"command":"%s","args":["mcp"]}}}\n' "$(json_text "$SELF")" >"$WORK/mcp.json"
+PROMPT="You are in a spoken conversation. Loop: call freefall_listen, do what was asked, then call freefall_listen again with your answer in reply. Answer in the user's language, in one or two short spoken sentences without Markdown, lists, code or paths. Before work that takes more than a few seconds, call freefall_say with a few words about what you are doing. If interrupted is true, the user cut your reply short: drop it and follow what they said. If stopped is true, stop at once and ask what to do. If heard is false, listen again without a reply. After five times in a row, or when the user says goodbye or asks to end, call freefall_hang_up and finish. Recognition makes mistakes: if a request makes no sense, ask. Before anything that sends, deletes, buys or publishes, say exactly what it is and wait for the answer. $SCREEN ${FREEFALL_TALK_PROMPT:-}"
+"$AGENT" --permission-mode default --mcp-config "$WORK/mcp.json" \
+  --allowedTools "mcp__freefall__freefall_listen,mcp__freefall__freefall_say,mcp__freefall__freefall_hang_up,mcp__freefall__freefall_observe,mcp__freefall__freefall_stop${FREEFALL_TALK_TOOLS:+,$FREEFALL_TALK_TOOLS}" \
+  --append-system-prompt "$PROMPT" "$@" "${FREEFALL_TALK_START:-Greet me in one short sentence and listen.}"

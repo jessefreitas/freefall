@@ -182,6 +182,76 @@ MODELS = {
 DEFAULT = "parakeet:v3"
 
 
+# Voices for spoken replies (audio/speak.py): Piper models, CC0 datasets. Fetched
+# and checked like the models above, never used for speech-to-text.
+VOICES = {
+    "piper:pt-br-faber": LocalModel(
+        "piper-pt-br-faber",
+        "rhasspy/piper-voices",
+        "97f2183611472245675bc257b5849a85ad0e853e",
+        {
+            "voice.json": (
+                "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json",
+                6257,
+                "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261",
+            ),
+            "voice.onnx": (
+                "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+                63221984,
+                "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc",
+            ),
+        },
+        "piper",
+        "",
+        ("pt",),
+    ),
+    "piper:pt-br-cadu": LocalModel(
+        "piper-pt-br-cadu",
+        "rhasspy/piper-voices",
+        "97f2183611472245675bc257b5849a85ad0e853e",
+        {
+            "voice.json": (
+                "pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx.json",
+                6256,
+                "28c27ae86debf5e304176c5be533bbb3a483e456f42272eeb7dbfede48dae741",
+            ),
+            "voice.onnx": (
+                "pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx",
+                63221984,
+                "d5a662e3f606d5a49dd29ba9ce90c304ae45dd9543f8b0c773bcb0de282499de",
+            ),
+        },
+        "piper",
+        "",
+        ("pt",),
+    ),
+    "piper:pt-br-jeff": LocalModel(
+        "piper-pt-br-jeff",
+        "rhasspy/piper-voices",
+        "97f2183611472245675bc257b5849a85ad0e853e",
+        {
+            "voice.json": (
+                "pt/pt_BR/jeff/medium/pt_BR-jeff-medium.onnx.json",
+                6256,
+                "8dc6e33760a02bc217ae83f8a8ede973c08b0e46c240f48f7f9fb9f0dbe45e0b",
+            ),
+            "voice.onnx": (
+                "pt/pt_BR/jeff/medium/pt_BR-jeff-medium.onnx",
+                63221984,
+                "82ddcdb01a0342f078bd89ce2815eda27185818d15e15f06fb9a72ac3bce94e1",
+            ),
+        },
+        "piper",
+        "",
+        ("pt",),
+    ),
+}
+
+
+def _entry(spec: str) -> LocalModel:
+    return MODELS.get(spec) or VOICES[spec]
+
+
 def is_local(spec: str) -> bool:
     return spec in MODELS
 
@@ -196,7 +266,7 @@ def models_root() -> Path:
 
 
 def model_dir(spec: str) -> Path:
-    return models_root() / MODELS[spec].folder
+    return models_root() / _entry(spec).folder
 
 
 def other_copies() -> list[Path]:
@@ -245,7 +315,7 @@ def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
     folder = model_dir(spec)
     return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
+        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in _entry(spec).files.items()
     )
 
 
@@ -258,7 +328,7 @@ def install(
 ) -> Path:
     """Copy or download the model. A file appears under its name only after
     its hash matched, so a stopped download never looks installed."""
-    model = MODELS[spec]
+    model = _entry(spec)
     folder = model_dir(spec)
     try:
         folder.mkdir(parents=True, exist_ok=True)

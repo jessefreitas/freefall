@@ -1,10 +1,14 @@
 #!/bin/sh
 # Freefall AppImage entry point.
 #
-#   Freefall.AppImage [client flags]   start the brain on 127.0.0.1:8765 if
+#   Freefall.AppImage [client flags]   start the brain on 127.0.0.1:8775 if
 #                                      none is running, then the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage mcp              serve MCP over stdio for other agents
+#   Freefall.AppImage talk             talk with Claude Code, which acts through
+#                                      Freefall (FREEFALL_BRAIN_EXTRAS=local-stt builds)
+#   Freefall.AppImage speech-model install   download the on-device speech model
 #   Freefall.AppImage stop             stop the running client (works on every
 #                                      desktop; bind it to a key)
 #
@@ -15,13 +19,16 @@ HERE="$(dirname "$(readlink -f "$0")")"
 PY="$HERE/python/bin/python3"
 CLIENT="$HERE/usr/bin/freefall-linux"
 export PYTHONNOUSERSITE=1
+# The brain's port. `mcp` reads the same variable to find the brain.
+export FREEFALL_PORT="${FREEFALL_PORT:-8775}"
+BRAIN_URL="ws://127.0.0.1:$FREEFALL_PORT/v1/session"
 
 brain() {
-  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' serve --host 127.0.0.1 "$@"
+  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' serve --host 127.0.0.1 --port "$FREEFALL_PORT" "$@"
 }
 
 listening() {
-  "$PY" -I -c 'import socket, sys; s = socket.socket(); s.settimeout(0.3); sys.exit(s.connect_ex(("127.0.0.1", 8765)))'
+  "$PY" -I -c 'import socket, sys; s = socket.socket(); s.settimeout(0.3); sys.exit(s.connect_ex(("127.0.0.1", int(sys.argv[1]))))' "$FREEFALL_PORT"
 }
 
 # The install command for PipeWire's library on this distribution.
@@ -56,7 +63,10 @@ need_pipewire() {
 
 case "${1:-}" in
   brain) shift; brain "$@" ;;
-  client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
+  client) shift; need_pipewire; exec "$CLIENT" --brain "$BRAIN_URL" "$@" ;;
+  mcp) shift; exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall"; sys.exit(main())' mcp "$@" ;;
+  speech-model) exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall"; sys.exit(main())' "$@" ;;
+  talk) shift; exec "$HERE/usr/share/freefall/talk" "$@" ;;
   # Only writes the stop file: no brain is started and no screen is opened
   # (the client binary still needs PipeWire's library to load).
   stop) shift; need_pipewire; exec "$CLIENT" stop "$@" ;;
@@ -70,7 +80,7 @@ unset FREEFALL_OWNER_TOKEN FREEFALL_OWNER_BRAIN
 # brain, which serves only the Freefall that started it, the client says so in
 # plain words and exits 3 (close the other Freefall first).
 if listening; then
-  exec "$CLIENT" "$@"
+  exec "$CLIENT" --brain "$BRAIN_URL" "$@"
 fi
 BRAIN=
 CLIENT_PID=
@@ -100,7 +110,7 @@ trap 'exit 143' TERM
 # nothing (same handshake as the Mac app). A brain this script did not start
 # (the exec above) gets no token, and the client says it is not verified.
 FREEFALL_OWNER_TOKEN=$("$PY" -I -c 'import secrets; print(secrets.token_hex(32))')
-FREEFALL_OWNER_BRAIN=ws://127.0.0.1:8765/v1/session
+FREEFALL_OWNER_BRAIN=$BRAIN_URL
 export FREEFALL_OWNER_TOKEN FREEFALL_OWNER_BRAIN
 # The brain keeps the shell's keys, but a hosted safety check or speech-to-text
 # only when named (public #1250); `Freefall.AppImage brain` run by hand does not add it.
@@ -118,7 +128,7 @@ done
 # Wait in the shell so it can run a signal trap without waiting for a foreground client.
 # Save stdin before the shell gives the asynchronous command /dev/null.
 {
-  "$CLIENT" "$@" <&3 3<&- &
+  "$CLIENT" --brain "$BRAIN_URL" "$@" <&3 3<&- &
   CLIENT_PID=$!
 } 3<&0
 status=0

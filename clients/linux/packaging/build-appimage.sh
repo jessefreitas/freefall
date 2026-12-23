@@ -61,6 +61,8 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin"
 install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/freefall-linux"
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
+mkdir -p "$APPDIR/usr/share/freefall"
+install -m 0755 "$ROOT/clients/linux/packaging/talk" "$APPDIR/usr/share/freefall/talk"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"
 if [ -n "$FEATURES" ]; then
@@ -75,8 +77,9 @@ tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/
 
 echo "4/6 brain and its pinned dependencies (wheels only)"
 "$APPDIR/python/bin/python3" -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile \
-  --only-binary ':all:' --no-binary freefall "$ROOT"
-# No microphone package, no tests, no caches in the image.
+  --only-binary ':all:' --no-binary freefall "$ROOT${FREEFALL_BRAIN_EXTRAS:+[$FREEFALL_BRAIN_EXTRAS]}"
+# FREEFALL_BRAIN_EXTRAS=local-stt adds what `freefall talk` needs (121 MB). No
+# microphone package, no tests, no caches in the image.
 find "$APPDIR/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 # pip records where a local project came from (direct_url.json holds the
 # checkout's file:// URL). Drop it, and its line in RECORD.

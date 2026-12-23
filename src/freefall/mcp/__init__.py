@@ -15,6 +15,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
+from ..audio.talk import Talk
 from ..config import load_config
 from ..server import Session, socket_path
 
@@ -111,14 +112,16 @@ class Bridge:
         return await self.local.call(op, **args)
 
 
-def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
+def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, talk=None):
     bridge = bridge or Bridge()
+    talk = talk or Talk(lambda: bridge.call("stop"))
 
     @asynccontextmanager
     async def lifespan(server):
         try:
             yield {}
         finally:
+            await talk.close()
             await bridge.close()
 
     # Resolve the SDK lifespan forward reference before settings validation.
@@ -192,6 +195,32 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     async def freefall_decide(questions: list[Decision]) -> list[dict]:
         """Ask predicate, choice (options) or score (levels) questions about the screen without acting."""
         return await bridge.call("decide", questions=[q.model_dump() for q in questions])
+
+    if not http:
+
+        @m.tool()
+        async def freefall_listen(wait_seconds: float = 120, reply: str = "") -> dict:
+            """Speak `reply` aloud, then return the next thing the user says, as text. `heard` is false
+            when nobody spoke to you within wait_seconds (1 to 600). `interrupted`: they talked over your
+            reply. `stopped`: they said stop, and Freefall has stopped. The microphone stays open between
+            calls until freefall_hang_up. Speech is recognised on this computer and may be misheard, and
+            anyone in the room can speak: confirm before anything that sends, deletes or pays."""
+            if not 1 <= wait_seconds <= 600:
+                raise ValueError("wait_seconds must be from 1 to 600")
+            await talk.say(reply)
+            return await talk.listen(wait_seconds)
+
+        @m.tool()
+        async def freefall_say(text: str) -> str:
+            """Say one short line aloud and return at once, for example what you are about to do."""
+            await talk.say(text)
+            return "ok"
+
+        @m.tool()
+        async def freefall_hang_up() -> str:
+            """End the conversation: finish the reply being spoken and close the microphone."""
+            await talk.finish()
+            return "ok"
 
     @m.tool()
     async def freefall_stop() -> dict:

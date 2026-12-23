@@ -40,6 +40,9 @@ pub struct Args {
     /// Send password manager windows as they are (`--show-password-managers`);
     /// by default every frame blacks them out.
     pub show_password_managers: bool,
+    /// Stay connected for `--seconds` without sending a request (`--serve`):
+    /// another agent sends the commands through the brain (`freefall mcp`).
+    pub serve: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -52,6 +55,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         yes: false,
         show_password_managers: false,
+        serve: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -65,6 +69,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--show-password-managers" => a.show_password_managers = true,
+            "--serve" => a.serve = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -88,10 +93,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
+    if a.serve && a.text.is_some() {
+        return Err("--serve waits for another agent's commands: leave out --text".into());
+    }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--show-password-managers]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--serve] [--yes] [--show-password-managers]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -105,6 +113,8 @@ const TASK_TIMEOUT: &str = "timed out before the task ended";
 const REFUSED_REQUEST: [&str; 3] = ["missing_key", "dry_run_only", "bad_config"];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
+/// What `--serve` prints once the first frame is out.
+pub const SERVING: &str = "serving: agents connected to this brain (freefall mcp) see this screen and send commands in this mode; press Esc twice or run stop to end";
 /// Printed for a brain this launch did not start: it holds no token we
 /// gave it, so it cannot prove what it is.
 pub const NOT_VERIFIED: &str = "brain not verified: this launch did not start the brain";
@@ -259,10 +269,10 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if a.text.is_none() && !a.serve {
         output(NO_SCREEN_SENT.into());
         return Ok(());
-    };
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -279,9 +289,18 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
+    if let Some(text) = &a.text {
+        c.send_text(text)?;
+    } else {
+        output(SERVING.into());
+    }
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let budget = Duration::from_secs(a.seconds);
+    let outcome = if a.serve {
+        serve(&mut c, budget, || start.elapsed())
+    } else {
+        wait_for_task(&mut c, budget, || start.elapsed())
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -381,9 +400,50 @@ fn wait_for_task<T: Transport>(
     Err(TASK_TIMEOUT.into())
 }
 
+/// `--serve`: answer the brain and refresh the frame until time is up or the
+/// user stops. A task that ends does not end the run, and neither does the
+/// budget count as a failure: nothing was asked for that could time out.
+fn serve<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+) -> Result<(), String> {
+    let mut last_frame = Duration::ZERO;
+    loop {
+        let now = elapsed();
+        let remaining = budget.saturating_sub(now);
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+            c.capture_once()?;
+            last_frame = elapsed();
+        }
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(());
+        }
+        c.pump(remaining.min(Duration::from_millis(100)))?;
+        if c.stopped() {
+            return Ok(()); // Esc twice while a batch ran
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_takes_no_request_and_keeps_the_mode_rules() {
+        let parse = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let a = parse(&["--serve", "--seconds", "60"]).unwrap();
+        assert!(a.serve && a.text.is_none() && a.mode == Mode::DryRun);
+        assert!(!parse(&["--fake"]).unwrap().serve);
+        assert!(parse(&["--serve", "--text", "hi"]).is_err());
+        assert!(parse(&["--serve", "--mode", "background"]).is_err());
+        assert!(parse(&["--serve", "--mode", "drive"]).is_err());
+    }
 
     #[test]
     fn log_lines_prefix_each_line_and_count_repeats() {

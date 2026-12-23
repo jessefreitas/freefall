@@ -116,6 +116,10 @@ class EnergyVAD:
         """The open utterance so far (pre-roll included), or b"" between utterances."""
         return bytes(self._buf) if self._active else b""
 
+    def voiced_s(self) -> float:
+        """Length of the open utterance without the silence it ends in, in seconds."""
+        return max(0.0, len(self._buf) / 2 - self._silent_samples) / self.rate if self._active else 0.0
+
     def _steady(self, db: float, voiced: bool, samples: int) -> None:
         """Track the run of quiet, steady sound (see the module doc). Silence
         neither extends nor breaks it: the hangover handles silence."""

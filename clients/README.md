@@ -88,8 +88,8 @@ client's process id (printed at start) does the same. A stop file left from
 before a run is removed when the run starts, so it never stops a new run.
 Ctrl+C in the client's terminal also ends the run. Esc twice on X11 and the
 stop shortcut on Wayland keep working as before, next to it, and if any of
-these watchers ends, the run stops. The Linux client sends no voice, so a
-spoken stop word does not apply to it.
+these watchers ends, the run stops. The Linux client itself sends no voice.
+In `freefall talk` a spoken "stop" stops the client through the brain.
 
 Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and
@@ -191,3 +191,28 @@ Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.
 Linux: `x11rb` 0.13.2, `zbus` 5.13.2 (pure Rust), `jpeg-encoder` 0.6.1 (pure
 Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
+
+## Talking on Linux (`freefall talk`)
+
+A spoken conversation with Claude Code, which acts through Freefall's MCP
+server. Claude Code keeps its own sign-in; Freefall never sees it.
+
+- **Hearing.** `parec` records, the VAD in `audio/vad.py` cuts requests, and a
+  model on this computer (`parakeet:v3`) writes them down. The microphone stays
+  open during the conversation and closes with it, or after three minutes in
+  which the agent did not listen.
+- **The name.** Only a request that starts with `FREEFALL_WAKE_WORD`
+  ("computador"), or follows a reply within 12 seconds, goes to the agent.
+  Everything else is dropped in `audio/talk.py`.
+- **Speaking.** A Piper voice (`audio/speak.py`), Brazilian Portuguese for now.
+  `FREEFALL_VOICE=elevenlabs:<voice id>` uses an ElevenLabs voice instead, with
+  the key from `ELEVENLABS_API_KEY` or `FREEFALL_ELEVENLABS_KEY_FILE`: the words
+  of each reply go to ElevenLabs and spend its credits, what the microphone
+  hears does not, and the Piper voice takes over when it fails.
+  With the sound server's echo canceller you can talk over a reply; without it
+  the microphone is ignored while Freefall talks.
+- **Stopping.** "Stop" ("pare") needs no name.
+
+Set up: `sudo apt install espeak-ng pulseaudio-utils`, build the AppImage with
+`FREEFALL_BRAIN_EXTRAS=local-stt`, then `freefall speech-model install` and
+`freefall speech-model install piper:pt-br-cadu`.
