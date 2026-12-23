@@ -5,9 +5,9 @@ cd "$(dirname "$0")"
 D=~/.local/share/freefall/voz; U=~/.config/systemd/user; A=~/.local/share/applications; I=~/.local/share/icons/hicolor/scalable/apps
 mkdir -p "$D" "$U" "$A" "$I" ~/.local/bin
 install -m 755 falar ~/.local/bin/falar
-install -m 755 botao.py "$D/botao.py"
+install -m 755 botao.py voz_claude.py "$D/"
 install -m 644 ligado.svg desligado.svg "$D/"
-install -m 644 freefall-voz.service freefall-voz-botao.service "$U/"
+install -m 644 freefall-voz.service freefall-pc.service freefall-voz-botao.service "$U/"
 sed "s|@HOME@|$HOME|" freefall-voz.desktop >"$A/freefall-voz.desktop"
 install -m 644 ../packaging/freefall.svg "$I/freefall-voz.svg"
 systemctl --user daemon-reload

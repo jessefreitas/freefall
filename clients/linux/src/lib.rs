@@ -21,7 +21,10 @@
 //!   again for every bus name met while walking. Background mode acts through
 //!   Action, EditableText and Component.GrabFocus, never the pointer. Password
 //!   text is never read: the field is listed by role and frame only, and only
-//!   focused by element. Full-screen sessions do not touch AT-SPI at all.
+//!   focused by element. Full-screen sessions do not touch AT-SPI, except
+//!   Drive, which reads the role of the one field that has focus.
+//! - Questions in a window ([`dialog`]): the yes to Drive, asked on every
+//!   run, and each confirmation.
 //!
 //! `platform: "linux"` in session.create comes from the client name (core
 //! `platform_of`). User input reaches the session through the core runner's
@@ -34,6 +37,7 @@
 
 pub mod atspi;
 pub mod ax;
+pub mod dialog;
 pub mod display;
 pub mod input;
 pub mod keysyms;
@@ -60,7 +64,7 @@ use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks, RunOptions};
 use freefall_client_core::session::UserMonitor;
 
 use crate::monitor::{ChannelMonitor, StopMethods};
@@ -194,8 +198,26 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
     Ok((rest, width))
 }
 
+/// What Drive does not do on Linux.
+pub fn check_drive(a: &Args) -> Result<(), String> {
+    match (&a.private, a.fake) {
+        _ if a.mode != Mode::Drive => Ok(()),
+        (Some(_), _) => Err("drive mode is for the whole screen: use --mode background with --private".into()),
+        (None, true) => Err("drive mode needs the real screen: leave out --fake".into()),
+        (None, false) => Ok(()),
+    }
+}
+
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
+    // Before the desktop's own dialog, and never answered by --yes.
+    if a.mode == Mode::Drive {
+        dialog::allow_drive()?;
+    }
+    let options = RunOptions {
+        drive_consent: a.mode == Mode::Drive,
+        confirm: Some(Box::new(dialog::confirm)),
+    };
     let real = real_backends(a.mode, a.private.as_deref())?;
     // Plainly, before anything acts: what stops this run, and what is missing.
     for line in real.stops.lines() {
@@ -210,7 +232,7 @@ pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> 
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a, &real.stops))),
         owner_token: None,
     };
-    runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+    runner::run_with_options(CLIENT_NAME, a, real.backends, hooks, options, output)
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -236,7 +258,7 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_all_args(&args).and_then(|a| check_drive(&a).map(|()| a)) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -339,7 +361,8 @@ mod linux {
         let mut stops = StopMethods::default();
         let mut monitors = Vec::new();
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
-        // neither connects to the accessibility bus nor turns it on.
+        // neither connects to the accessibility bus nor turns it on. Drive
+        // connects below, only to learn which field has focus.
         let mut atspi = match private {
             Some(_) => Some(
                 atspi_dbus::DbusSource::connect()
@@ -349,6 +372,7 @@ mod linux {
         };
         match server {
             DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
+            DisplayServer::X11 if mode == Mode::Drive => Err("drive mode runs on Wayland only for now".into()),
             DisplayServer::X11 => {
                 let x = x11::X11::connect()?;
                 let target = match (private, atspi.as_mut()) {
@@ -417,10 +441,22 @@ mod linux {
                 }
                 add_stop_file(stopfile::default_path(), true, &mut stops, &mut monitors);
                 let (monitor, monitor_error) = joined(monitors, &stops);
+                let ax: Box<dyn Accessibility> = if mode == Mode::Drive {
+                    // Without it every typed line asks, as for a password field.
+                    match atspi_dbus::FocusWatch::connect() {
+                        Ok(watch) => Box::new(watch),
+                        Err(err) => {
+                            eprintln!("typing will ask every time: {err}");
+                            Box::new(NoAccessibility)
+                        }
+                    }
+                } else {
+                    ax_backend(atspi)
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax,
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -674,6 +710,18 @@ mod tests {
         assert_eq!(stops.lines()[0], "stop: no way to stop the agent is active");
         assert_eq!(stop_command(&["now".into()], None, &mut |_| {}), 2);
         assert_eq!(stop_command(&[], None, &mut |_| {}), 1);
+    }
+
+    #[test]
+    fn drive_is_for_the_real_whole_screen() {
+        let parse = |v: &[&str]| {
+            let args: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            check_drive(&runner::parse_all_args(&args).unwrap())
+        };
+        assert!(parse(&["--serve", "--mode", "drive"]).is_ok());
+        assert!(parse(&["--serve", "--mode", "drive", "--private", "gedit"]).is_err());
+        assert!(parse(&["--fake", "--mode", "drive"]).is_err());
+        assert!(parse(&["--serve", "--mode", "background", "--private", "gedit"]).is_ok());
     }
 
     #[test]

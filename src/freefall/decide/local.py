@@ -71,7 +71,8 @@ _RISKY_WORDS = (
     "kennwörter|entferne|anmeldung|"  # de
     "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|"
     "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|"
-    "comprando|senhas|remover|removendo|"  # pt
+    "comprando|senhas|remover|removendo|deletar|deleta|delete|deletando|exclui|postar|submeter|pix|"
+    "transferência|transferindo|desinstalar|formatar|esvaziar (?:a )?lixeira|finalizar pedido|"  # pt
     "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"

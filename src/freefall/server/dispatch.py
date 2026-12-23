@@ -5,6 +5,7 @@ import math
 import os
 import uuid
 from contextlib import suppress
+from dataclasses import replace
 from io import BytesIO
 
 from PIL import Image
@@ -15,6 +16,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..decide.local import risky
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -142,6 +144,7 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+        self.purpose = ""  # of direct commands (`raw`)
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -166,6 +169,14 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    async def assess(self, cmd, *args, held=(), **kw):
+        v = await super().assess(cmd, *args, held=held, **kw)
+        # A floor, like the one for a target's own name: a score varies from
+        # call to call, and here the caller itself says send, delete or pay.
+        if v.action == "allow" and self.purpose and self.needs_risk_check(cmd, held) and risky(self.purpose):
+            return replace(v, action="confirm", reason="its stated purpose", fast=False)
+        return v
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -182,6 +193,8 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
+        if self.purpose:
+            what = f"{self.purpose}: {what}"
         approved = await s.request(
             key,
             "confirm.request",
@@ -191,6 +204,12 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        if approved is True and s.mode == "drive" and not s.local:
+            # The question may have been over the very spot it asked about, so
+            # the newest frame can still show it. Look again before `stale`
+            # compares that spot; with no new frame, it compares what there is.
+            answered = s.clock.now()
+            await s.ring.wait_for(lambda f: f.t > answered, 2)
         await s.label("Working")
         return approved is True
 
@@ -663,7 +682,9 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, purpose=""):
+        """`purpose`: what the caller says the lines do, scored like a task's
+        words and shown in a confirmation. It can only add questions."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -673,7 +694,8 @@ class SessionBrain(Brain):
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
-        self.task = "Direct commands"
+        self.task = f"Direct commands: {purpose}" if purpose else "Direct commands"
+        self.gate.purpose = purpose
         # The gate names what a pixel click lands on from this table (a
         # password field, a Pay button), as in a model turn.
         self.table, self._table_for = table, frame.seq

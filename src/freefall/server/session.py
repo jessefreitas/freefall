@@ -1794,10 +1794,15 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                purpose = " ".join(str(args.get("purpose") or "").split())[:300]
+                if self.mode == "drive" and self.platform == "linux" and not purpose:
+                    # The whole screen has no element table, so the gate cannot
+                    # name what a pixel click lands on: the caller says it.
+                    raise ValueError("drive needs `purpose`: say plainly what these lines press, type or change")
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.brain().raw(args["lines"], purpose)
 
                 self.job = asyncio.create_task(act())
                 try:

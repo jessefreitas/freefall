@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::Connection;
@@ -479,11 +479,16 @@ impl Capture for PortalCapture {
 /// compositor's dialog).
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    /// What the agent holds down now, so a stop can let go of it.
+    held: Held,
 }
 
 impl RemoteInput {
     pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+        RemoteInput {
+            session,
+            held: Held::default(),
+        }
     }
 }
 
@@ -501,10 +506,53 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
+        input::ops(events)?; // all of it is known before any of it goes out
+        for event in events {
+            // Held before it is sent: a press that failed half way may be down.
+            // The session lets go after a failed post.
+            if !matches!(event, PlannedEvent::KeyUp { .. } | PlannedEvent::MouseUp { .. }) {
+                self.held.apply(event);
+            }
+            self.send(event)?;
+            self.held.apply(event);
+        }
+        Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.let_go_with(self.held.release_events())
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.let_go_with(self.held.let_go_events())
+    }
+}
+
+impl RemoteInput {
+    /// Send every release, even after one fails; the first error is reported.
+    fn let_go_with(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        self.held.clear();
+        let mut result = Ok(names);
+        for event in &events {
+            if let Err(err) = self.send(event)
+                && result.is_ok()
+            {
+                result = Err(err);
+            }
+        }
+        result
+    }
+
+    fn send(&self, event: &PlannedEvent) -> Result<(), String> {
         let s = &self.session;
         let handle = ObjectPath::from(&s.handle);
         let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
+        for op in input::ops(std::slice::from_ref(event))? {
             match op {
                 Op::Motion { x, y } => s.notify(
                     "NotifyPointerMotionAbsolute",
@@ -536,7 +584,7 @@ impl Input for RemoteInput {
                 Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
             }
         }
-        Ok("hid-events")
+        Ok(())
     }
 }
 

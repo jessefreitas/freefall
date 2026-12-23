@@ -33,8 +33,10 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text 
 
 Modes: dry-run (the default), background (needs `--private`: it acts only on
 the bound app), guide (explain, point and draw; the client refuses every
-acting command itself) and drive (needs the app's consent flow, so the
-headless binaries refuse it).
+acting command itself) and drive (needs the user's yes: the Linux client asks
+in a window on every run, on Wayland, for the whole screen; the other headless
+binaries refuse it). On Linux each confirmation is a window too, and no input
+is posted while one is open.
 
 ## Linux client
 

@@ -3,12 +3,15 @@
 # o claude-omniforge pensa escondido, a VM do NOCA faz o trabalho pesado.
 #   falar            liga se está desligado, desliga se está ligado (é o ícone "Freefall Voz")
 #   falar ligar | desligar | estado | log
+#   falar pc-ligar | pc-desligar   libera ou bloqueia o PC inteiro para o Claude, com a voz do app dele
 # Chame por "computador". Por voz, "computador, desligar" também desliga.
 set -u
 S=freefall-voz.service
 V=vm-1798053076283330603
+PC=freefall-pc.service
+VOZ_CLAUDE=~/.local/share/freefall/voz/voz_claude.py
 aviso() { notify-send -a Freefall -i freefall-voz "$1" "${2:-}" 2>/dev/null || true; echo "$1 ${2:-}"; }
-desde() { journalctl --user -u "$S" --since "@$INICIO" -o cat 2>/dev/null; }
+desde() { journalctl --user -u "${1:-$S}" --since "@$INICIO" -o cat 2>/dev/null; }
 
 case "${1:-alternar}" in
 alternar) if systemctl --user is-active -q "$S"; then exec "$0" desligar; else exec "$0" ligar; fi ;;
@@ -39,5 +42,34 @@ servico) # usado pelo systemd
 	export FREEFALL_TALK_PROMPT="Fale sempre em português do Brasil. Há dois lugares para agir, e eles se completam. A VM isolada do NOCA, sandbox 'claude' (skill noca-cli: noca task view claude, noca task send claude ...), é o padrão para pesquisar na web, usar terminal, mexer em arquivos e qualquer coisa arriscada ou demorada; junte várias ações numa chamada só. Terminal da VM, sem precisar consultar ajuda: noca task send claude --service terminal --method POST --path /command/execute --json '{\"command\":\"...\",\"timeout\":30}'. Ver a tela da VM: noca task view claude. O computador da pessoa, pelo freefall share, é para quando ela falar de um aplicativo ou janela dela. Se a sessão da VM tiver acabado: noca task session start claude. Se a VM estiver desligada: multipass start $V e depois noca vm services start $V."
 	exec "$HOME/.local/bin/freefall" talk
 	;;
-*) sed -n '2,6p' "$0"; exit 2 ;;
+pc-ligar)
+	systemctl --user is-active -q "$S" && "$0" desligar # um microfone só
+	INICIO=$(date +%s)
+	systemctl --user reset-failed "$PC" 2>/dev/null
+	systemctl --user start "$PC"
+	# Espera as janelas de autorização: a do Freefall e, na primeira vez, as do GNOME.
+	for _ in $(seq 360); do
+		if desde "$PC" | grep -q '^serving'; then
+			aviso "PC liberado para o Claude" "Para parar: o ícone na barra de cima."
+			exec /usr/bin/python3 "$VOZ_CLAUDE" ligar
+		fi
+		systemctl --user is-active -q "$PC" || break
+		sleep 0.5
+	done
+	systemctl --user stop "$PC"
+	aviso "O PC continua bloqueado" "$(desde "$PC" | grep -i '^error' | tail -n 1)"
+	exit 1
+	;;
+pc-desligar)
+	systemctl --user stop "$PC" # primeiro o mouse e o teclado
+	aviso "PC bloqueado" "O Claude não usa mais o mouse nem o teclado."
+	exec /usr/bin/python3 "$VOZ_CLAUDE" desligar
+	;;
+pc-servico) # usado pelo systemd
+	# Um compartilhamento antigo segura a porta, e só quem abre o cérebro pode pedir o PC inteiro.
+	"$HOME/.local/bin/freefall" stop >/dev/null 2>&1
+	for _ in $(seq 20); do (exec 3<>/dev/tcp/127.0.0.1/8775) 2>/dev/null || break; sleep 0.3; done
+	exec "$HOME/.local/bin/freefall" --serve --mode drive --seconds 14400
+	;;
+*) sed -n '2,7p' "$0"; exit 2 ;;
 esac

@@ -6,6 +6,9 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -133,7 +136,30 @@ fn leaves_field_then_types(line: &Line) -> bool {
     }
 }
 
-const KEEP_FRAMES: usize = 16;
+/// A question to the user that is on the screen. The answer comes on
+/// `answer`; dropping this closes the question (`cancelled`), which is a no.
+pub struct Question {
+    pub answer: Receiver<bool>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Puts a `confirm.request` in front of the user and returns at once, so
+/// frames, stop and takeover go on while it is open.
+pub type ConfirmHandler = Box<dyn FnMut(&str) -> Question>;
+
+/// Said to the brain for input that comes while a question is open: the agent
+/// must never be able to press the button that answers it.
+pub const ASKING: &str = "bad_command: waiting for the user's answer to a confirmation";
+
+/// Frames a command may still refer to, at about one a second: a question
+/// stays open for up to a minute, and its line names the frame from before.
+const KEEP_FRAMES: usize = 90;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -192,6 +218,10 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Shows confirmations on the screen; without it `cfg.confirm` answers.
+    ask: Option<ConfirmHandler>,
+    /// The confirmation that is open now, with its id and summary.
+    asking: Option<(String, String, Question)>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -229,6 +259,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            ask: None,
+            asking: None,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -454,6 +486,11 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        if self.asking.is_some() {
+            // A stop that came with the answer wins over it.
+            self.poll_user()?;
+            self.answer()?;
+        }
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -489,19 +526,18 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
-            BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                // The summary is the line asked about: a typed value prints as its length.
-                self.log
-                    .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
-            }
+            BrainEvent::ConfirmRequest(r) => match self.ask.as_mut() {
+                // One question at a time: a second one while one is open is a no.
+                Some(ask) if !self.stopped && self.asking.is_none() => {
+                    let question = ask(&r.summary);
+                    self.asking = Some((r.confirm_id.clone(), r.summary.clone(), question));
+                }
+                Some(_) => self.reply(&r.confirm_id, &r.summary, false)?,
+                None => {
+                    let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                    self.reply(&r.confirm_id, &r.summary, approved)?;
+                }
+            },
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
@@ -528,6 +564,35 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    fn reply(&mut self, id: &str, summary: &str, approved: bool) -> Result<(), String> {
+        // The summary is the line asked about: a typed value prints as its length.
+        self.log
+            .push(without_typed_text(&format!("confirm {approved:?}: {summary}")));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// Send the answer to the open question once there is one. A stop, or a
+    /// question that went away without an answer, is a no.
+    fn answer(&mut self) -> Result<(), String> {
+        let Some((_, _, question)) = &self.asking else {
+            return Ok(());
+        };
+        let approved = match question.answer.try_recv() {
+            _ if self.stopped => false,
+            Ok(yes) => yes,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => false,
+        };
+        let (id, summary, _) = self.asking.take().expect("checked above");
+        self.reply(&id, &summary, approved)
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -592,6 +657,9 @@ impl<T: Transport> Client<T> {
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
+        }
+        if self.asking.is_some() && !matches!(&line, Line::Release { .. }) {
+            return Err(ASKING.into());
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
@@ -674,15 +742,18 @@ impl<T: Transport> Client<T> {
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
-    /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// to read it for counts as a password field. Without a target (Drive on
+    /// the whole screen) the client says what has focus, by role only.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
         }
         let Some(target) = self.binding() else {
-            return true;
+            return self.b.ax.focus_may_be_secure().unwrap_or_else(|e| {
+                self.log
+                    .push(format!("focus unknown, counted as a password field: {e}"));
+                true
+            });
         };
         let (clicked, m) = match self.clicked {
             Some((p, m)) => (Some(p), m),
@@ -730,6 +801,11 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Show confirmations to the user with `ask` instead of denying them.
+    pub fn set_confirm_handler(&mut self, ask: ConfirmHandler) {
+        self.ask = Some(ask);
     }
 
     /// Feed everything the user did since the last poll to the session.

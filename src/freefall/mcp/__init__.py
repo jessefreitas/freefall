@@ -53,6 +53,13 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+NO_APP = (
+    "Freefall is not sharing this computer now, or the user stopped it. If they want it on: "
+    "`systemctl --user start freefall-pc.service` asks them for the whole computer, "
+    "`freefall share NAME` for one app. They answer on the screen; a no is final."
+)
+
+
 class Bridge:
     def __init__(self):
         self.local = None
@@ -108,7 +115,12 @@ class Bridge:
                 return response["value"]
         if not self.local:
             self.local = Session(load_config())
-        return await self.local.call(op, **args)
+        try:
+            return await self.local.call(op, **args)
+        except ModuleNotFoundError as exc:
+            if exc.name != "Quartz":
+                raise
+            raise ValueError(NO_APP) from exc  # not a Mac: there is no screen without the app
 
 
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
@@ -134,7 +146,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_observe():
-        """Return the latest JPEG, frame sequence, mode, label and task states."""
+        """Return the latest JPEG, frame sequence, mode, label and task states.
+        Mode "dry-run": actions are only simulated and nothing on the computer changes."""
         data = await bridge.call("observe")
         jpeg = data.pop("jpeg")
         return [
@@ -171,9 +184,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("tasks")
 
     @m.tool()
-    async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
-        return await bridge.call("act", lines=lines)
+    async def freefall_act(lines: list[str], purpose: str = "") -> list[str]:
+        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels.
+        In Drive on the whole screen `purpose` is required: name the app and the control and say what the
+        lines do ('Gmail: press the "Send" button'). The user may be asked to allow it and sees that text.
+        A no is final: never retry it with other words or another way. Never press a button that grants
+        an agent a permission, and send one consequential step per call."""
+        args = {"purpose": purpose} if purpose else {}
+        return await bridge.call("act", lines=lines, **args)
 
     @m.tool()
     async def freefall_point(instruction: str) -> list[str]:
@@ -186,7 +204,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
             # as "invalid command batch", which names neither the tool nor the argument.
             raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
         quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        return await bridge.call("act", lines=[f'point "{quoted}"'], purpose=instruction)
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:

@@ -23,7 +23,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +45,26 @@ pub struct Args {
     pub serve: bool,
 }
 
+/// The arguments of a headless client, which cannot ask for Drive.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    let a = parse_all_args(args)?;
+    // TODO(drive): drive stays refused here until (1) a consent flow exists and
+    // (2) the drive fixes from the #55 review have run on a real Windows
+    // desktop: held keys left out of the modifier guard and released on Esc
+    // twice, takeover, a cut-short SendInput and exit (plan::Held,
+    // Input::release_all, Client's Drop); takeover firing while a batch runs
+    // (Client::poll_user before every command); drive points and keys
+    // refused outside the target in Private mode (keys::require_on_target).
+    // All are built and tested with fakes; none has run on Windows yet.
+    if a.mode == Mode::Drive {
+        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    }
+    Ok(a)
+}
+
+/// [`parse_args`] for a client that asks the user before Drive starts
+/// (`RunOptions::drive_consent`).
+pub fn parse_all_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -73,17 +92,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
-    }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -209,6 +217,16 @@ pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String
     run_with(client_name, a, backends, RunHooks::fake())
 }
 
+/// What a client with a way to ask the user adds. The default is a headless
+/// client: no Drive, and every confirmation is a no.
+#[derive(Default)]
+pub struct RunOptions {
+    /// The user said yes to Drive for this run.
+    pub drive_consent: bool,
+    /// Shows `confirm.request` to the user.
+    pub confirm: Option<ConfirmHandler>,
+}
+
 /// [`run`] with a real target and a user-input monitor.
 pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
@@ -222,7 +240,19 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_options(client_name, a, backends, hooks, RunOptions::default(), output)
+}
+
+/// [`run_with_output`] for a client that can ask the user.
+pub fn run_with_options(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    options: RunOptions,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -235,6 +265,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = options.drive_consent;
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
@@ -257,6 +288,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(ask) = options.confirm {
+        c.set_confirm_handler(ask);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {

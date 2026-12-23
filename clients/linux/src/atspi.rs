@@ -44,6 +44,8 @@ pub fn role(name: &str) -> (&'static str, bool) {
 /// ATSPI_ROLE_PASSWORD_TEXT in AtspiRole (the numeric role, checked as well
 /// as the name so a translated role name can not hide a password field).
 pub const ROLE_PASSWORD_TEXT: u32 = 40;
+/// ATSPI_ROLE_TERMINAL.
+pub const ROLE_TERMINAL: u32 = 60;
 
 /// AtspiRole values of a dialog, an alert and a file chooser: containers
 /// whose title and text are the context of the buttons in them (checked as
@@ -64,6 +66,7 @@ fn is_dialog_name(role_name: &str) -> bool {
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const EDITABLE: u32 = 7;
     pub const ENABLED: u32 = 8;
     pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
@@ -76,6 +79,16 @@ pub fn has_state(states: &[u32], bit: u32) -> bool {
     states
         .get((bit / 32) as usize)
         .is_some_and(|w| w & (1 << (bit % 32)) != 0)
+}
+
+/// Whether keys may land in a password field, from the role and states of
+/// the object that has focus. Only an editable field (or a terminal) that is
+/// focused right now and is no password field is known to be ordinary: a
+/// button, a page or an app that names nothing counts as unknown, so it asks.
+pub fn focus_may_be_secure(role: u32, role_name: &str, states: &[u32]) -> bool {
+    let secret = role == ROLE_PASSWORD_TEXT || self::role(role_name).1;
+    let field = has_state(states, state::EDITABLE) || role == ROLE_TERMINAL;
+    secret || !field || !has_state(states, state::FOCUSED)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -901,5 +914,24 @@ pub mod tests {
             ..Default::default()
         };
         assert!(info.secure(), "the numeric role wins over a translated name");
+    }
+
+    #[test]
+    fn only_a_focused_ordinary_field_is_known_to_be_no_password() {
+        let on = |bits: &[u32]| vec![bits.iter().fold(0, |w, b| w | 1 << b), 0];
+        let field = on(&[state::EDITABLE, state::FOCUSED]);
+        assert!(!focus_may_be_secure(79, "entry", &field));
+        assert!(!focus_may_be_secure(ROLE_TERMINAL, "terminal", &on(&[state::FOCUSED])));
+        assert!(focus_may_be_secure(ROLE_PASSWORD_TEXT, "", &field), "by role");
+        assert!(focus_may_be_secure(79, "password text", &field), "by name");
+        assert!(
+            focus_may_be_secure(79, "entry", &on(&[state::EDITABLE])),
+            "focus moved on"
+        );
+        assert!(
+            focus_may_be_secure(43, "push button", &on(&[state::FOCUSED])),
+            "no field"
+        );
+        assert!(focus_may_be_secure(79, "entry", &[]), "says nothing");
     }
 }

@@ -56,6 +56,12 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// Drive without a bound app: may keys land in a password field now?
+    /// `Ok(false)` only for a field known to be an ordinary one. The default
+    /// cannot tell, and the session counts an error as a password field.
+    fn focus_may_be_secure(&mut self) -> Result<bool, String> {
+        Err("this client cannot read which field has focus".into())
+    }
 }
 
 pub trait Input {

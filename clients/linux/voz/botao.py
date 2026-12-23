@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-"""Botão do Freefall Voz na barra de cima, ao lado do relógio.
+"""Botão do Freefall na barra de cima, ao lado do relógio.
 
-Mostra se a conversa por voz está ligada e liga ou desliga: clique e escolha no
-menu, ou clique com o botão do meio do mouse. O estado vem do systemd por
-aviso, sem ficar consultando.
+Liga e desliga duas coisas: o PC inteiro para o Claude, com a voz do app dele
+(clique do meio também), e a voz própria do Freefall. O estado vem do systemd
+por aviso, sem ficar consultando.
 """
 
 import os
@@ -17,7 +17,17 @@ gi.require_version("AyatanaAppIndicator3", "0.1")
 from gi.repository import AyatanaAppIndicator3 as Indicador  # noqa: E402
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
-UNIDADE = "freefall-voz.service"
+# unidade: (texto ligado, texto desligado, rótulo para ligar, para desligar, comandos do `falar`)
+UNIDADES = {
+    "freefall-pc.service": (
+        "PC liberado para o Claude", "PC bloqueado",
+        "Falar com o Claude e liberar o PC", "Parar e bloquear o PC", ("pc-ligar", "pc-desligar"),
+    ),
+    "freefall-voz.service": (
+        "Voz do Freefall ligada: ouvindo", "Voz do Freefall desligada",
+        "Ligar a voz do Freefall", "Desligar a voz do Freefall", ("ligar", "desligar"),
+    ),
+}  # fmt: skip
 AQUI = Path(__file__).resolve().parent
 FALAR = os.path.expanduser("~/.local/bin/falar")
 SYSTEMD, RAIZ = "org.freedesktop.systemd1", "/org/freedesktop/systemd1"
@@ -28,25 +38,28 @@ class Botao:
         self.indicador = Indicador.Indicator.new(
             "freefall-voz", str(AQUI / "desligado.svg"), Indicador.IndicatorCategory.APPLICATION_STATUS
         )
-        self.indicador.set_title("Freefall Voz")
+        self.indicador.set_title("Freefall")
         self.indicador.set_status(Indicador.IndicatorStatus.ACTIVE)
-        menu = Gtk.Menu()
-        self.estado = Gtk.MenuItem(sensitive=False)
-        self.acao = Gtk.MenuItem()
-        self.acao.connect("activate", self.alternar)
-        menu.append(self.estado)
-        menu.append(self.acao)
-        menu.show_all()
-        self.indicador.set_menu(menu)
-        self.indicador.set_secondary_activate_target(self.acao)
-
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.chamar(RAIZ, f"{SYSTEMD}.Manager", "Subscribe", None)
-        self.caminho = self.chamar(RAIZ, f"{SYSTEMD}.Manager", "LoadUnit", GLib.Variant("(s)", (UNIDADE,))).unpack()[0]
-        self.bus.signal_subscribe(
-            SYSTEMD, "org.freedesktop.DBus.Properties", "PropertiesChanged",
-            self.caminho, None, Gio.DBusSignalFlags.NONE, lambda *_: self.mostrar(),
-        )  # fmt: skip
+        menu = Gtk.Menu()
+        self.itens = {}
+        for unidade in UNIDADES:
+            estado, acao = Gtk.MenuItem(sensitive=False), Gtk.MenuItem()
+            acao.connect("activate", self.alternar, unidade)
+            if self.itens:
+                menu.append(Gtk.SeparatorMenuItem())
+            menu.append(estado)
+            menu.append(acao)
+            caminho = self.chamar(RAIZ, f"{SYSTEMD}.Manager", "LoadUnit", GLib.Variant("(s)", (unidade,))).unpack()[0]
+            self.itens[unidade] = (caminho, estado, acao)
+            self.bus.signal_subscribe(
+                SYSTEMD, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                caminho, None, Gio.DBusSignalFlags.NONE, lambda *_: self.mostrar(),
+            )  # fmt: skip
+        menu.show_all()
+        self.indicador.set_menu(menu)
+        self.indicador.set_secondary_activate_target(self.itens["freefall-pc.service"][2])
         self.mostrar()
 
     def chamar(self, caminho, interface, metodo, dados):
@@ -54,20 +67,28 @@ class Botao:
             SYSTEMD, caminho, interface, metodo, dados, None, Gio.DBusCallFlags.NONE, 5000, None
         )  # fmt: skip
 
-    def mostrar(self):
+    def ligado(self, unidade):
         dados = GLib.Variant("(ss)", (f"{SYSTEMD}.Unit", "ActiveState"))
-        estado = self.chamar(self.caminho, "org.freedesktop.DBus.Properties", "Get", dados).unpack()[0]
+        caminho = self.itens[unidade][0]
+        estado = self.chamar(caminho, "org.freedesktop.DBus.Properties", "Get", dados).unpack()[0]
         # "activating" é a espera antes de religar depois de uma falha: dá para desligar.
-        ligado = estado in ("active", "activating", "reloading")
-        texto = "Freefall ligado: ouvindo" if ligado else "Freefall desligado"
-        self.indicador.set_icon_full(str(AQUI / ("ligado.svg" if ligado else "desligado.svg")), texto)
-        self.estado.set_label(texto)
-        self.acao.set_label("Desligar" if ligado else "Ligar")
-        self.comando = "desligar" if ligado else "ligar"
-        self.acao.set_sensitive(estado != "deactivating")
+        return estado in ("active", "activating", "reloading"), estado != "deactivating"
 
-    def alternar(self, _item):
-        subprocess.Popen([FALAR, self.comando], stdout=subprocess.DEVNULL, start_new_session=True)
+    def mostrar(self):
+        textos = []
+        for unidade, (_, estado, acao) in self.itens.items():
+            sim, nao, ligar, desligar, _comandos = UNIDADES[unidade]
+            ligado, pronto = self.ligado(unidade)
+            estado.set_label(sim if ligado else nao)
+            acao.set_label(desligar if ligado else ligar)
+            acao.set_sensitive(pronto)
+            textos += [sim] if ligado else []
+        icone = "ligado.svg" if textos else "desligado.svg"
+        self.indicador.set_icon_full(str(AQUI / icone), ". ".join(textos) or "Freefall desligado")
+
+    def alternar(self, _item, unidade):
+        comando = UNIDADES[unidade][4][self.ligado(unidade)[0]]
+        subprocess.Popen([FALAR, comando], stdout=subprocess.DEVNULL, start_new_session=True)
 
 
 botao = Botao()

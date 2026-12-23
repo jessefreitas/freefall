@@ -646,6 +646,103 @@ fn cmd(id: &str, line: &str) -> Value {
     json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
 }
 
+/// A drive session that shows its questions, the answers' sender, and what
+/// was asked.
+#[allow(clippy::type_complexity)]
+fn asking_session() -> (
+    Client<MemTransport>,
+    Brain,
+    FakeHandles,
+    std::rc::Rc<std::cell::RefCell<Vec<(String, std::sync::mpsc::Sender<bool>)>>>,
+) {
+    use freefall_client_core::session::Question;
+    let (mut c, brain, h) = drive_session();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    c.set_confirm_handler(Box::new(move |summary| {
+        let (tx, answer) = std::sync::mpsc::channel();
+        seen.borrow_mut().push((summary.to_string(), tx));
+        Question {
+            answer,
+            cancelled: Default::default(),
+        }
+    }));
+    (c, brain, h, asked)
+}
+
+fn confirm_request(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str) {
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": id, "summary": "press the Send button", "countdown_s": 60.0}),
+    );
+    c.pump(Duration::from_millis(50)).unwrap();
+}
+
+#[test]
+fn the_agent_cannot_press_the_answer_to_its_own_question() {
+    let (mut c, mut brain, h, asked) = asking_session();
+    confirm_request(&mut brain, &mut c, "k1");
+    assert_eq!(asked.borrow()[0].0, "press the Send button");
+    let before = h.posted.borrow().len();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            cmd("c1", "click 5 5"),
+            cmd("c2", "press return"),
+            cmd("c3", "release all")
+        ]),
+    );
+    assert!(
+        r[0]["error"].as_str().unwrap().contains("waiting for the user"),
+        "{r:?}"
+    );
+    assert!(
+        r[1]["error"].as_str().unwrap().contains("waiting for the user"),
+        "{r:?}"
+    );
+    assert_eq!(r[2]["ok"], json!(true), "letting go is always allowed");
+    assert_eq!(h.posted.borrow().len(), before, "nothing reached the screen");
+    // A second question while one is open is a no, and the first stays open.
+    confirm_request(&mut brain, &mut c, "k2");
+    let no = brain.expect("confirm.reply");
+    assert_eq!((&no["confirm_id"], &no["approved"]), (&json!("k2"), &json!(false)));
+    asked.borrow()[0].1.send(true).unwrap();
+    c.pump(Duration::from_millis(10)).unwrap();
+    let yes = brain.expect("confirm.reply");
+    assert_eq!((&yes["confirm_id"], &yes["approved"]), (&json!("k1"), &json!(true)));
+    let r = command(&mut brain, &mut c, json!([cmd("c4", "click 5 5")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+}
+
+#[test]
+fn a_stop_or_a_lost_window_answers_no() {
+    // The yes and a stop arrive together: the stop wins.
+    let (mut c, mut brain, _, asked) = asking_session();
+    confirm_request(&mut brain, &mut c, "k1");
+    asked.borrow()[0].1.send(true).unwrap();
+    c.set_user_monitor(monitor(vec![vec![esc(1.0), esc(1.1)]]));
+    c.pump(Duration::from_millis(10)).unwrap();
+    assert!(c.stopped());
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+    // The window could not open or was killed: its sender is gone.
+    let (mut c, mut brain, _, asked) = asking_session();
+    confirm_request(&mut brain, &mut c, "k1");
+    asked.borrow_mut().clear();
+    c.pump(Duration::from_millis(10)).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+}
+
+#[test]
+fn typing_with_an_unknown_focus_asks_in_drive() {
+    let (mut c, mut brain, h) = drive_session();
+    let before = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "type \"x\"")]));
+    assert_eq!(r[0]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before);
+}
+
 /// A monitor that hands out one batch of user events per poll, in order.
 fn monitor(polls: Vec<Vec<UserEvent>>) -> Box<dyn FnMut() -> Vec<UserEvent>> {
     let mut polls = polls.into_iter();
