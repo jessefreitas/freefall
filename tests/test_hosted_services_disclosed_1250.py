@@ -58,10 +58,10 @@ def serve_config(env, *argv):
     return seen["cfg"]
 
 
-def test_the_premise_a_key_in_the_shell_picks_openai(env):
+def test_the_premise_a_key_in_the_shell_picks_a_hosted_service(env):
     cfg = serve_config(env)
     assert (cfg.decider, cfg.stt) == (HOSTED_DECIDER, HOSTED_STT)
-    assert HOSTED_DECIDER.startswith("openai:") and HOSTED_STT.startswith("openai:")
+    assert HOSTED_DECIDER.startswith("structured:anthropic:") and HOSTED_STT.startswith("openai:")
 
 
 def test_only_named_hosted_keeps_unnamed_jobs_on_this_computer(env, capsys):

@@ -57,7 +57,8 @@ def test_doctor_all_good(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")
     monkeypatch.setenv("OPENAI_API_KEY", "x")
-    assert doctor_fixes(ALL_OK, {"openrouter", "openai"}, set(), Config()) == []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")  # the default safety checker is Claude
+    assert doctor_fixes(ALL_OK, {"openrouter", "openai", "anthropic"}, set(), Config()) == []
     assert doctor_notes(Config()) == []
 
 
@@ -73,7 +74,7 @@ def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
     assert "No model is reachable" in text and "fake:demo" in text
     assert not any("MISSING" in f for f in fixes)
     assert "offline 'local' checker" in doctor_notes(Config())[0]
-    assert "set OPENAI_API_KEY" in doctor_notes(Config())[0]
+    assert "set ANTHROPIC_API_KEY" in doctor_notes(Config())[0]
     # A Gemini Decision checker names the key it reads.
     note = doctor_notes(Config(decider="gemini-decision"))[0]
     assert "gemini-decision has no key" in note and "set GEMINI_API_KEY" in note and "OPENAI" not in note

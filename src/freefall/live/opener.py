@@ -144,9 +144,11 @@ async def wmctrl(*args: str) -> str | None:
     except OSError:
         return None
     try:
-        out, _ = await asyncio.wait_for(p.communicate(), timeout=2)
+        async with asyncio.timeout(2):
+            out, _ = await p.communicate()
     except TimeoutError:
         p.kill()
+        await p.wait()
         return None
     return out.decode(errors="replace") if p.returncode == 0 else None
 
