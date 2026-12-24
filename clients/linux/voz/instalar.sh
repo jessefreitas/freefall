@@ -12,6 +12,8 @@ install -m 644 freefall-voz.service freefall-pc.service freefall-voz-botao.servi
 sed "s|@HOME@|$HOME|" freefall-voz.desktop >"$A/freefall-voz.desktop"
 install -m 644 ../packaging/freefall.svg "$I/freefall-voz.svg"
 install -D -m 600 assistente/abertura.md ~/Freefall/abertura.md
+# Só uma proposta: vale quando a própria pessoa a copia para .claude/settings.local.json.
+install -m 600 assistente/permissoes.json ~/Freefall/permissoes.json
 # A casa da assistente é de quem usa: nunca sobrescreve o que já está lá.
 mkdir -p ~/Freefall
 for f in CLAUDE.md memoria.md .claude/settings.json; do
