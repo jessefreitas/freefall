@@ -78,6 +78,55 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
     Ok(out)
 }
 
+/// Points between two places of a held pointer, about this far apart.
+const DRAG_STEP_PX: f64 = 24.0;
+const DRAG_STEP_MS: u64 = 8;
+/// A hand rests after it presses and before it lets go.
+const DRAG_REST_MS: u64 = 60;
+
+/// A drag the desktop believes. A pointer that jumps from the press to the
+/// release in one event moves nothing: GNOME starts a window move or a drop
+/// only after it saw the pointer travel with the button down. So a move with
+/// a button held in the same batch goes through the points between, with a
+/// rest at both ends. Everything else is unchanged.
+pub fn glide(events: &[PlannedEvent]) -> Vec<PlannedEvent> {
+    let mut out = Vec::with_capacity(events.len());
+    let (mut at, mut down) = (None, 0u32);
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => {
+                if let (true, Some((x0, y0))) = (down > 0, at) {
+                    let steps = (f64::hypot(x - x0, y - y0) / DRAG_STEP_PX).ceil().clamp(2.0, 40.0) as u32;
+                    out.push(PlannedEvent::Sleep { ms: DRAG_REST_MS });
+                    for i in 1..steps {
+                        let t = f64::from(i) / f64::from(steps);
+                        out.push(PlannedEvent::MouseMove {
+                            x: x0 + (x - x0) * t,
+                            y: y0 + (y - y0) * t,
+                        });
+                        out.push(PlannedEvent::Sleep { ms: DRAG_STEP_MS });
+                    }
+                    out.push(e.clone());
+                    out.push(PlannedEvent::Sleep { ms: DRAG_REST_MS });
+                } else {
+                    out.push(e.clone());
+                }
+                at = Some((*x, *y));
+            }
+            PlannedEvent::MouseDown { .. } => {
+                down += 1;
+                out.push(e.clone());
+            }
+            PlannedEvent::MouseUp { .. } => {
+                down = down.saturating_sub(1);
+                out.push(e.clone());
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
 
 /// Background and dry-run input: posts nothing. Drive mode gets a real backend.
@@ -104,6 +153,52 @@ impl Input for ElementsOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_travels_and_a_click_does_not() {
+        use freefall_client_core::lines::parse;
+        use freefall_client_core::plan::{Mapping, plan};
+
+        let map = Mapping {
+            region: [0.0, 0.0, 1000.0, 500.0],
+            frame: [1000, 500],
+        };
+        let events = |s: &str| plan(&parse(s).unwrap(), &map).unwrap();
+        let click = events("click 10 10");
+        assert_eq!(glide(&click), click, "nothing is held while the pointer moves");
+
+        let moves = |e: &[PlannedEvent]| -> Vec<(f64, f64)> {
+            e.iter()
+                .filter_map(|e| match e {
+                    PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let drag = glide(&events("drag 100 100 580 100"));
+        let path = moves(&drag);
+        assert_eq!(path.len(), 21, "the press, then 480 px in steps of 24");
+        assert_eq!((path[0], path[20]), ((100.5, 100.5), (580.5, 100.5)), "pixel centres");
+        assert!(
+            path.windows(2)
+                .skip(1)
+                .all(|w| (w[1].0 - w[0].0 - 24.0).abs() < 1e-9 && w[1].1 == 100.5)
+        );
+        assert!(
+            matches!(drag[2], PlannedEvent::Sleep { .. }),
+            "it rests after the press"
+        );
+        assert!(
+            matches!(drag[drag.len() - 2], PlannedEvent::Sleep { .. }),
+            "and before it lets go"
+        );
+        assert!(matches!(drag[drag.len() - 1], PlannedEvent::MouseUp { .. }));
+        assert_eq!(
+            moves(&glide(&events("drag 0 0 999 499"))).len(),
+            41,
+            "a long drag has at most 40 steps"
+        );
+    }
 
     #[test]
     fn scroll_commands_keep_the_page_direction() {

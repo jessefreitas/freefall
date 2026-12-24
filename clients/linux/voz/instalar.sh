@@ -16,9 +16,11 @@ install -D -m 600 assistente/abertura.md ~/Freefall/abertura.md
 install -m 600 assistente/permissoes.json ~/Freefall/permissoes.json
 # A casa da assistente é de quem usa: nunca sobrescreve o que já está lá.
 mkdir -p ~/Freefall
-for f in CLAUDE.md memoria.md .claude/settings.json; do
+for f in CLAUDE.md memoria.md; do
 	[ -e ~/Freefall/$f ] || install -D -m 600 "assistente/$f" ~/Freefall/$f
 done
+# A conversa da voz carrega só o que é dela: sem as regras, os plugins e os conectores das sessões de trabalho.
+[ -e ~/Freefall/.claude/settings.json ] || { mkdir -p ~/Freefall/.claude && sed "s|@HOME@|$HOME|g" assistente/.claude/settings.json >~/Freefall/.claude/settings.json && chmod 600 ~/Freefall/.claude/settings.json; }
 systemctl --user daemon-reload
 systemctl --user enable -q freefall-voz-botao.service
 systemctl --user restart freefall-voz-botao.service

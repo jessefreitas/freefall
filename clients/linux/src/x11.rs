@@ -732,7 +732,7 @@ impl Input for XTestInput {
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
         }
-        for op in input::ops(events)? {
+        for op in input::ops(&input::glide(events))? {
             match op {
                 Op::Motion { x, y } => {
                     self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;

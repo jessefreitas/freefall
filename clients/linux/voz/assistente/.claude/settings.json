@@ -4,5 +4,27 @@
   "autoMemoryEnabled": false,
   "env": {
     "AUTONOMY_GUARD": "off"
+  },
+  "claudeMdExcludes": [
+    "@HOME@/.claude/CLAUDE.md",
+    "@HOME@/.claude/rules/**"
+  ],
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "deny": [
+      "Skill",
+      "Artifact",
+      "Workflow",
+      "Agent",
+      "ScheduleWakeup",
+      "ListAgents",
+      "ReportFindings",
+      "ShareOnboardingGuide",
+      "mcp__Claude_Browser",
+      "mcp__claude-in-chrome",
+      "mcp__visualize",
+      "mcp__scheduled-tasks",
+      "mcp__mcp-registry"
+    ]
   }
 }

@@ -4,8 +4,10 @@ once: no menu to click through, no shell."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import shlex
 import subprocess
 import unicodedata
 from pathlib import Path
@@ -29,6 +31,24 @@ DIRS = (
 BROWSER = {"browser", "navegador", "web browser", "navegador web", "internet", "navegador da web"}
 SITE = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?", re.I)
 FIELDS = {"Name": 0, "GenericName": 1, "Keywords": 2}
+# Browsers that open a window of their own when asked (--new-window), by program name, and where
+# the ones with a profile picker keep their profiles.
+BROWSERS = {
+    "google-chrome": ".config/google-chrome",
+    "google-chrome-stable": ".config/google-chrome",
+    "chromium": ".config/chromium",
+    "chromium-browser": ".config/chromium",
+    "brave": ".config/BraveSoftware/Brave-Browser",
+    "brave-browser": ".config/BraveSoftware/Brave-Browser",
+    "brave-browser-stable": ".config/BraveSoftware/Brave-Browser",
+    "microsoft-edge": ".config/microsoft-edge",
+    "microsoft-edge-stable": ".config/microsoft-edge",
+    "vivaldi": ".config/vivaldi",
+    "vivaldi-stable": ".config/vivaldi",
+    "firefox": None,
+    "firefox-esr": None,
+    "librewolf": None,
+}
 
 
 def plain(text: str) -> str:
@@ -201,6 +221,37 @@ async def focus_window(classes: set[str], before: list[str]) -> bool:
     return target is not None and await wmctrl("-i", "-a", target) is not None
 
 
+def browser_command(app: str, dirs=DIRS, home: Path | None = None) -> tuple[list[str], bool] | None:
+    """How to start a known browser by itself, and whether a profile was named.
+
+    A link handed to a browser that is already open lands in a tab of a window that may be behind
+    another, or on another screen: nothing shows. Its own new window comes to the front. And a
+    browser with several profiles opens on a picker: the profile used last is named, as a person
+    would pick it."""
+    for folder in dirs:
+        try:
+            text = (folder / app).read_text("utf-8", "replace")
+        except OSError:
+            continue
+        try:
+            found = re.search(r"^Exec\s*=\s*(.+)$", text, re.M)
+            words = [w for w in shlex.split(found[1]) if not w.startswith("%")] if found else []
+        except ValueError:
+            return None
+        if not words or Path(words[0]).name not in BROWSERS:
+            return None
+        profiles = BROWSERS[Path(words[0]).name]
+        try:
+            state = json.loads(((home or Path.home()) / profiles / "Local State").read_text("utf-8"))["profile"]
+            last = state["last_used"]
+            if len(state["info_cache"]) > 1 and re.fullmatch(r"[\w ]+", last):
+                return [*words, f"--profile-directory={last}"], True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return words, False
+    return None
+
+
 async def launch(run, command, opened: str, app: str, dirs) -> dict:
     classes = window_classes(app, dirs) if app else set()
     before = await windows(classes) if classes else []
@@ -210,7 +261,7 @@ async def launch(run, command, opened: str, app: str, dirs) -> dict:
     return {"ok": True, "opened": opened, "focused": await focus_window(classes, before)}
 
 
-async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
+async def open_it(what: str = "", run=run, dirs=DIRS, home: Path | None = None) -> dict:
     what = what.strip()
     # Its own scope: an app opened by voice stays when Freefall is turned off.
     scope = ("systemd-run", "--user", "--scope", "--collect", "--quiet")
@@ -219,7 +270,9 @@ async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
         if urlsplit(url).username is not None:
             return {"ok": False, "error": "no sign-in data in an address"}
         _, browser = await run("xdg-settings", "get", "default-web-browser")
-        return await launch(run, (*scope, "xdg-open", url), url, browser, dirs)
+        own = browser_command(browser, dirs, home) if browser else None
+        command = (*own[0], "--new-window", url) if own else ("xdg-open", url)
+        return await launch(run, (*scope, *command), url, browser, dirs)
     apps = entries(dirs)
     app = None
     if plain(what) in BROWSER:
@@ -229,4 +282,6 @@ async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
         # Many entries carry only the English name: the model knows which one is meant.
         known = sorted({names[0] for names, _, _ in apps.values() if names})
         return {"ok": False, "error": f"no app called {what[:60]!r}; open one of these names", "apps": known[:150]}
-    return await launch(run, (*scope, "gtk-launch", app), app.removesuffix(".desktop"), app, dirs)
+    own = browser_command(app, dirs, home)
+    command = own[0] if own and own[1] else ("gtk-launch", app)
+    return await launch(run, (*scope, *command), app.removesuffix(".desktop"), app, dirs)

@@ -16,8 +16,8 @@ BOTOES="$HOME/.local/share/freefall/voz/app_claude.py"
 perfil() { mkdir -p -m 700 "$APP"/{config,data,cache}; export XDG_CONFIG_HOME="$APP/config" XDG_DATA_HOME="$APP/data" XDG_CACHE_HOME="$APP/cache"; }
 fechar_app() { pgrep -f -- '^/usr/lib/claude-desktop/claude-desktop.*--freefall-voz' | xargs -r kill 2>/dev/null; }
 # A voz só sabe o que está escrito na conversa: a primeira mensagem conta quem ela é e o que ela lembra.
-# A mesma conversa serve o dia todo; se a pessoa mexeu na memória à mão, começa outra. A do dia seguinte
-# é preparada ao desligar, para ligar não demorar mais por isso.
+# Cada vez que liga é uma conversa nova: a anterior carrega as fotos antigas da tela, e cada passo fica
+# mais lento com elas. A próxima é preparada ao desligar, para ligar não demorar mais por isso.
 conversa() {
 	local id
 	id=$(cat "$APP/conversa" 2>/dev/null)
@@ -89,7 +89,7 @@ voz-servico) # usado pelo systemd: a voz do Claude, numa tela que ninguém vê
 	exit $fim
 	;;
 preparar-conversa) # usado ao desligar
-	[ -n "$(find "$APP/conversa" -mmin -720 2>/dev/null)" ] || rm -f "$APP/conversa"
+	rm -f "$APP/conversa"
 	conversa >/dev/null
 	;;
 voz-fim) # usado pelo systemd: a conversa acabou, e o PC desliga também

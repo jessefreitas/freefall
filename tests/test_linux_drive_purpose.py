@@ -84,8 +84,8 @@ def test_the_tool_passes_the_purpose_on():
 
     async def run():
         m = build(Bridge())
-        await m.call_tool("freefall_act", {"lines": ["click 2 3"], "purpose": "Calculator: key 7"})
-        await m.call_tool("freefall_act", {"lines": ["click 2 3"]})
+        await m.call_tool("freefall_act", {"lines": ["click 2 3"], "purpose": "Calculator: key 7", "look": False})
+        await m.call_tool("freefall_act", {"lines": ["click 2 3"], "look": False})
 
     asyncio.run(run())
     assert calls == [

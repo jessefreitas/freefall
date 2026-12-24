@@ -507,7 +507,8 @@ impl Input for RemoteInput {
             return input::ElementsOnly.post(events, mode, target);
         }
         input::ops(events)?; // all of it is known before any of it goes out
-        for event in events {
+        let events = input::glide(events); // a drag travels
+        for event in &events {
             // Held before it is sent: a press that failed half way may be down.
             // The session lets go after a failed post.
             if !matches!(event, PlannedEvent::KeyUp { .. } | PlannedEvent::MouseUp { .. }) {
