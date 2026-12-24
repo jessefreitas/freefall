@@ -132,6 +132,43 @@ async def run(*command: str) -> tuple[int, str]:
         return 0, ""  # a scope lives as long as the app: it is running
 
 
+async def focus_window(app: str, names: list[str] | None = None) -> bool:
+    """Bring the just-launched window to the front (X11/XWayland via wmctrl).
+
+    Launching alone left the window behind whatever was open, so callers
+    saw "ok" and nothing in front. Polls briefly for a matching window;
+    returns False on Wayland-only sessions (no DISPLAY) or no match.
+    """
+    if not os.environ.get("DISPLAY"):
+        return False
+    wanted = {plain(x) for x in [app.removesuffix(".desktop").rsplit(".", 1)[-1], *(names or [])] if plain(x)}
+    for _ in range(20):  # ~4 s
+        try:
+            p = await asyncio.create_subprocess_exec(
+                "wmctrl", "-l", "-x", env=clean_env(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+            )
+            out, _ = await asyncio.wait_for(p.communicate(), timeout=2)
+        except (OSError, TimeoutError):
+            return False
+        for line in out.decode(errors="replace").splitlines():
+            parts = line.split(None, 4)
+            if len(parts) < 4:
+                continue
+            wid, cls = parts[0], parts[3].split(".")[0].lower()
+            title = parts[4] if len(parts) > 4 else ""
+            if any(w and (w in cls or w in plain(title) or cls in w) for w in wanted):
+                try:
+                    await asyncio.create_subprocess_exec(
+                        "wmctrl", "-i", "-a", wid, env=clean_env(),
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    return True
+                except OSError:
+                    return False
+        await asyncio.sleep(0.2)
+    return False
+
+
 async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
     what = what.strip()
     # Its own scope: an app opened by voice stays when Freefall is turned off.
@@ -141,7 +178,11 @@ async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
         if urlsplit(url).username is not None:
             return {"ok": False, "error": "no sign-in data in an address"}
         code, _ = await run(*scope, "xdg-open", url)
-        return {"ok": code == 0, "opened": url}
+        if code != 0:
+            return {"ok": False, "opened": url}
+        browser, _ = await run("xdg-settings", "get", "default-web-browser")
+        focused = await focus_window(browser) if browser else False
+        return {"ok": True, "opened": url, "focused": focused}
     apps = entries(dirs)
     app = None
     if plain(what) in BROWSER:
@@ -152,4 +193,8 @@ async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
         known = sorted({names[0] for names, _, _ in apps.values() if names})
         return {"ok": False, "error": f"no app called {what[:60]!r}; open one of these names", "apps": known[:150]}
     code, _ = await run(*scope, "gtk-launch", app)
-    return {"ok": code == 0, "opened": app.removesuffix(".desktop")}
+    if code != 0:
+        return {"ok": False, "opened": app.removesuffix(".desktop")}
+    names = apps.get(app, [[], [], []])[0] if app in apps else None
+    focused = await focus_window(app, names)
+    return {"ok": True, "opened": app.removesuffix(".desktop"), "focused": focused}

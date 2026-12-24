@@ -186,7 +186,7 @@ DRIVE_MAX_TURNS = 10
 @dataclass
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
-    decider: str = "openai:gpt-6-luna"
+    decider: str = "anthropic:claude-haiku-5-5"  # Claude decides too: no OpenAI in the default path
     dry_run: bool = True
 
     # capture
