@@ -54,7 +54,7 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
-SETTLE_S = 0.3  # an app starts to redraw within this of a click
+SETTLE_S = 0.3  # an app has redrawn by this long after a click
 FRAME_S = 0.5  # while the screen changes, a new frame comes at least this often
 SETTLE_MAX_S = 1.6  # a page that never rests is shown as it is by then
 OPEN_MAX_S = 4.0  # a window that takes longer to show is looked for by the caller
@@ -179,12 +179,18 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     async def settled(before, *, must_change=False, limit=SETTLE_MAX_S):
         """The screen once it stopped changing after an action: the caller needs no second look.
 
-        Nothing moved by SETTLE_S: shown as it is, unless a window is still to come (`must_change`).
-        Something moved: wait for two frames in a row alike, or for no new frame in FRAME_S.
+        The first look is at a frame captured SETTLE_S after the last input: the newest one may
+        still be from before it. Nothing moved by then: shown as it is, unless a window is still
+        to come (`must_change`: an app was launched, no input was sent). Something moved: wait for
+        two frames in a row alike, or for no new frame in FRAME_S.
         """
         end = time.monotonic() + limit
-        await asyncio.sleep(SETTLE_S)
-        last, at = await bridge.call("observe"), time.monotonic()
+        if must_change:
+            await asyncio.sleep(SETTLE_S)
+            last = await bridge.call("observe")
+        else:
+            last = await bridge.call("observe", after_act=SETTLE_S)
+        at = time.monotonic()
         changed = not same(before, last)
         if not changed and not must_change:
             return last

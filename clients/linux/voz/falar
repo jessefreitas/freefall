@@ -89,8 +89,9 @@ voz-servico) # usado pelo systemd: a voz do Claude, numa tela que ninguém vê
 	exit $fim
 	;;
 preparar-conversa) # usado ao desligar
-	rm -f "$APP/conversa"
-	conversa >/dev/null
+	# Se a nova não abrir (sem rede, limite da conta), a anterior continua valendo: a voz não fica sem conversa.
+	mv -f "$APP/conversa" "$APP/conversa.anterior" 2>/dev/null
+	conversa >/dev/null || mv -f "$APP/conversa.anterior" "$APP/conversa" 2>/dev/null
 	;;
 voz-fim) # usado pelo systemd: a conversa acabou, e o PC desliga também
 	fechar_app

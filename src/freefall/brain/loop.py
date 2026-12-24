@@ -2702,6 +2702,12 @@ class Brain:
             self._last_mutating_cmd = None
         return no_change
 
+    @property
+    def last_input(self) -> tuple[float, float | None] | None:
+        """When the last line that changes something was posted: on our clock, and on the client's
+        (None when it did not say). None when no such line ran."""
+        return None if self._last_dispatch_t is None else (self._last_dispatch_t, self._last_dispatch_client_t)
+
     async def screen_moved(self) -> bool | None:
         """After the last action line that ran: True when a changed frame
         shows it (or one was counted since), False when newer frames came and

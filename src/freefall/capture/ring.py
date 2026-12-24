@@ -156,6 +156,14 @@ class FrameRing:
                 h.cancel()
 
 
+def taken_after(f: Frame, t: float, client_t: float | None) -> bool:
+    """A frame whose pixels are from after an input, strictly: one whose capture time has not arrived
+    yet (the JPEG comes before its metadata) does not count until it has."""
+    if client_t is not None and not ("captured" in f.meta or f.meta.get("meta_received")):
+        return False
+    return shows_after(f, t, client_t)
+
+
 def shows_after(f: Frame, t: float, client_t: float | None) -> bool:
     captured = f.meta.get("captured")
     if client_t is not None and isinstance(captured, (int, float)) and not isinstance(captured, bool):

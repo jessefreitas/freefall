@@ -30,7 +30,7 @@ from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
-from ..capture.ring import FrameRing
+from ..capture.ring import FrameRing, taken_after
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
@@ -51,6 +51,8 @@ from . import routines
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
+AFTER_ACT_MAX_S = 2.0  # `observe after_act`: the longest a caller may ask the screen to rest
+AFTER_ACT_GRACE_S = 1.0  # and how long past it a frame may take to come
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
@@ -314,6 +316,7 @@ class Session:
         self.typed_line = TypedLine()
         self.status = "Listening"
         self.fresh_after = None
+        self.last_input = None  # when the last `act` posted its last input (BrainLoop.last_input)
         self.capture = None
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
@@ -1779,6 +1782,17 @@ class Session:
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
                 await self.fresh()
+                after = args.get("after_act")
+                if after is not None and self.last_input is not None:
+                    # The newest frame can be from before the click it should show: its pixels
+                    # were captured earlier, or it was on its way. Wait for one from `after`
+                    # seconds past the last input; a screen that sends none is shown as it is.
+                    wait = min(max(float(after), 0.0), AFTER_ACT_MAX_S)
+                    t, client_t = self.last_input
+                    await self.ring.wait_for(
+                        lambda f: taken_after(f, t + wait, None if client_t is None else client_t + wait),
+                        wait + AFTER_ACT_GRACE_S,
+                    )
                 f = self.ring.newest()
                 return dict(
                     jpeg=f.b64(),
@@ -1837,7 +1851,11 @@ class Session:
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"], purpose)
+                    brain = self.brain()
+                    try:
+                        return await brain.raw(args["lines"], purpose)
+                    finally:
+                        self.last_input = brain.last_input or self.last_input
 
                 self.job = asyncio.create_task(act())
                 try:

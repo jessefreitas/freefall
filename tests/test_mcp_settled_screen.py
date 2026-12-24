@@ -36,9 +36,11 @@ class Bridge:
 
     def __init__(self, looks, opened=None):
         self.looks, self.opened, self.calls = list(looks), opened or {"ok": True, "opened": "calc"}, []
+        self.asked = []
 
     async def call(self, op, **args):
         self.calls.append(op)
+        self.asked.append(args)
         if op == "observe":
             return dict(self.looks.pop(0) if len(self.looks) > 1 else self.looks[0])
         return self.opened if op == "open" else ["click 2 3 (ok)"]
@@ -62,7 +64,15 @@ def test_a_click_that_moves_nothing_is_answered_at_once(clock):
     bridge = Bridge([frame(1), frame(2, 1001)])
     blocks = call(bridge, "freefall_act", lines=["click 2 3"], purpose="Calculator: key 7")
     assert blocks[0].text == "click 2 3 (ok)" and shown(blocks) == 2
-    assert bridge.calls == ["observe", "act", "observe"] and clock[0] == pytest.approx(mcp.SETTLE_S)
+    assert bridge.calls == ["observe", "act", "observe"] and clock[0] == 0
+
+
+def test_the_look_after_an_action_is_at_a_frame_from_after_it(clock):
+    """The newest frame may be from before the click: the brain is asked for one from after (first day
+    by voice: seven clicks on the calculator, and the picture in the answer still showed it empty)."""
+    bridge = Bridge([frame(1), frame(2, 1001)])
+    call(bridge, "freefall_act", lines=["click 2 3"], purpose="Calculator: key 7")
+    assert bridge.asked[0] == {} and bridge.asked[2] == {"after_act": mcp.SETTLE_S}
 
 
 def test_a_page_that_loads_is_shown_once_it_rests(clock):
@@ -73,7 +83,7 @@ def test_a_page_that_loads_is_shown_once_it_rests(clock):
 def test_no_new_frame_means_the_screen_is_still(clock):
     bridge = Bridge([frame(1), frame(2, 2000)])
     assert shown(call(bridge, "freefall_act", lines=["click 2 3"], purpose="Calculator: key 7")) == 2
-    assert mcp.SETTLE_S + mcp.FRAME_S <= clock[0] < mcp.SETTLE_MAX_S
+    assert mcp.FRAME_S <= clock[0] < mcp.SETTLE_MAX_S
 
 
 def test_a_screen_that_never_rests_is_shown_anyway(clock):
@@ -93,6 +103,7 @@ def test_open_answers_with_the_window_on_the_screen(clock):
     bridge = Bridge([frame(1), frame(1), frame(1), frame(2, 4000), frame(3, 4001)])
     blocks = call(bridge, "freefall_open", what="calculator")
     assert json.loads(blocks[0].text) == {"ok": True, "opened": "calc"} and shown(blocks) == 3
+    assert all(asked == {} or "what" in asked for asked in bridge.asked)  # no input was sent: nothing to wait past
 
 
 def test_open_gives_up_on_a_window_that_never_shows(clock):
