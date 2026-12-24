@@ -31,16 +31,19 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
+from .opener import OPEN
+from .persona import REMEMBER
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+PC = {"win32": "Windows PC", "linux": "Linux PC"}.get(sys.platform, "Mac")
+LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {PC}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {"cmd" if PC == "Mac" else "ctrl"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -264,6 +267,8 @@ class LiveAgent:
         busy_hold_s: float = 4.0,
         burst_s: float = 2.0,
         speak: bool = False,
+        persona=None,
+        opener=None,
     ):
         self.s = session
         self.backend = backend
@@ -282,6 +287,10 @@ class LiveAgent:
         # Spoken replies are opt-in: the model's voice goes to the client only
         # when it asked for it (live.start speak: true); transcripts always do.
         self.speak = speak
+        # A desktop voice only: who it is to this person (persona.py) and a way
+        # to open apps and addresses (opener.py).
+        self.persona = persona
+        self.opener = opener
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -316,7 +325,14 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt, tools = LIVE_PROMPT, list(TOOLS)
+        if self.opener:
+            tools.append(OPEN)
+            prompt += "\n\nTo open an app or a web address, always use open(what), never the menus."
+        if self.persona:
+            tools.append(REMEMBER)
+            prompt += "\n" + self.persona.prompt()
+        await self.backend.connect(prompt, tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -567,6 +583,8 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "open": self.tool_open if self.opener else None,
+            "remember": self.tool_remember if self.persona else None,
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -761,6 +779,17 @@ class LiveAgent:
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
+
+    async def tool_open(self, what: str = "") -> dict:
+        s = self.s
+        if s.mode != "drive":
+            return {"ok": False, "error": "opening apps needs Drive mode"}
+        result = await self.opener(what)
+        self.last_act_t = s.clock.now()
+        return result
+
+    async def tool_remember(self, kind: str = "", text: str = "") -> dict:
+        return self.persona.remember(kind, text)
 
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s

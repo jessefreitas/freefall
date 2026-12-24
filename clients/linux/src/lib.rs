@@ -208,10 +208,16 @@ pub fn check_drive(a: &Args) -> Result<(), String> {
     }
 }
 
+/// A question the user turned off, by an environment variable of the launch.
+pub fn turned_off(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "off" | "false" | "0"))
+}
+
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
-    // Before the desktop's own dialog, and never answered by --yes.
-    if a.mode == Mode::Drive {
+    // Before the desktop's own dialog, and never answered by --yes. The user can
+    // turn the window off for a launcher they press themselves (the top bar icon).
+    if a.mode == Mode::Drive && !turned_off("FREEFALL_DRIVE_ASK") {
         dialog::allow_drive()?;
     }
     let options = RunOptions {

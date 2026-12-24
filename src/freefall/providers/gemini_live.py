@@ -82,6 +82,7 @@ class LiveSessionConfig:
     turn_coverage: str | None = None
     media_resolution: str | None = None
     thinking_level: str | None = None
+    voice: str | None = None
     proactive_video: bool = False
     max_reconnects: int = 3
     recv_timeout_s: float = DEFAULT_RECV_TIMEOUT_S
@@ -105,6 +106,8 @@ def build_setup_message(
     gen_cfg: dict[str, Any] = {
         "responseModalities": list(cfg.response_modalities),
     }
+    if cfg.voice:
+        gen_cfg["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": cfg.voice}}}
     if max_tokens is not None and max_tokens > 0:
         gen_cfg["maxOutputTokens"] = max_tokens
     if cfg.media_resolution:

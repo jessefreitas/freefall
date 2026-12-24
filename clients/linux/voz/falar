@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# falar — liga e desliga a conversa por voz com o PC, sem terminal: Freefall ouve e fala,
-# o claude-omniforge pensa escondido, a VM do NOCA faz o trabalho pesado.
-#   falar            liga se está desligado, desliga se está ligado (é o ícone "Freefall Voz")
-#   falar ligar | desligar | estado | log
-#   falar pc-ligar | pc-desligar   libera ou bloqueia o PC inteiro para o Claude, com a voz do app dele
-# Chame por "computador". Por voz, "computador, desligar" também desliga.
+# falar — liga e desliga a conversa com o PC, sem terminal, pelo ícone na barra de cima.
+#   falar            liga se está desligado, desliga se está ligado
+#   falar pc-ligar | pc-desligar   conversa em tempo real, que vê a tela e usa o mouse e o teclado
+#   falar chave      guarda a chave da voz (Gemini ou OpenAI); sem ela, pc-ligar usa a voz do app do Claude
+#   falar ligar | desligar | estado | log   a voz antiga (claude-omniforge e a VM do NOCA; "computador, ...")
 set -u
 S=freefall-voz.service
 V=vm-1798053076283330603
 PC=freefall-pc.service
+CHAVE=~/.config/freefall/voz.key
 VOZ_CLAUDE=~/.local/share/freefall/voz/voz_claude.py
 aviso() { notify-send -a Freefall -i freefall-voz "$1" "${2:-}" 2>/dev/null || true; echo "$1 ${2:-}"; }
 desde() { journalctl --user -u "${1:-$S}" --since "@$INICIO" -o cat 2>/dev/null; }
 
 case "${1:-alternar}" in
-alternar) if systemctl --user is-active -q "$S"; then exec "$0" desligar; else exec "$0" ligar; fi ;;
+alternar) if systemctl --user is-active -q "$PC"; then exec "$0" pc-desligar; else exec "$0" pc-ligar; fi ;;
 ligar)
 	systemctl --user is-active -q "$S" && { aviso "Freefall já está ligado" "Diga: computador, …"; exit 0; }
 	INICIO=$(date +%s)
@@ -42,14 +42,24 @@ servico) # usado pelo systemd
 	export FREEFALL_TALK_PROMPT="Fale sempre em português do Brasil. Há dois lugares para agir, e eles se completam. A VM isolada do NOCA, sandbox 'claude' (skill noca-cli: noca task view claude, noca task send claude ...), é o padrão para pesquisar na web, usar terminal, mexer em arquivos e qualquer coisa arriscada ou demorada; junte várias ações numa chamada só. Terminal da VM, sem precisar consultar ajuda: noca task send claude --service terminal --method POST --path /command/execute --json '{\"command\":\"...\",\"timeout\":30}'. Ver a tela da VM: noca task view claude. O computador da pessoa, pelo freefall share, é para quando ela falar de um aplicativo ou janela dela. Se a sessão da VM tiver acabado: noca task session start claude. Se a VM estiver desligada: multipass start $V e depois noca vm services start $V."
 	exec "$HOME/.local/bin/freefall" talk
 	;;
+chave)
+	valor=$(zenity --entry --hide-text --title="Freefall" --width=520 --text="Cole a chave de API da voz em tempo real (Gemini ou OpenAI).\nEla fica só neste computador. O uso é cobrado na conta da chave." 2>/dev/null | tr -d '[:space:]')
+	[ -n "$valor" ] || { aviso "Chave da voz" "Nada mudou."; exit 1; }
+	mkdir -p "$(dirname "$CHAVE")" && (umask 077 && printf %s "$valor" >"$CHAVE.nova") && mv "$CHAVE.nova" "$CHAVE"
+	aviso "Chave da voz guardada" "Agora é só clicar em Conversar."
+	;;
 pc-ligar)
+	[ -s "$CHAVE" ] || "$0" chave # sem chave, segue com a voz do app do Claude
 	systemctl --user is-active -q "$S" && "$0" desligar # um microfone só
 	INICIO=$(date +%s)
 	systemctl --user reset-failed "$PC" 2>/dev/null
 	systemctl --user start "$PC"
 	# Espera as janelas de autorização: a do Freefall e, na primeira vez, as do GNOME.
 	for _ in $(seq 360); do
-		if desde "$PC" | grep -q '^serving'; then
+		if [ -s "$CHAVE" ]; then
+			desde "$PC" | grep -q '^live: listening' && { aviso "Pode falar" "Para parar: o ícone ou Super+Esc."; exit 0; }
+			desde "$PC" | grep -q '^live: off' && break
+		elif desde "$PC" | grep -q '^serving'; then
 			aviso "PC liberado para o Claude" "Para parar: o ícone na barra de cima."
 			exec /usr/bin/python3 "$VOZ_CLAUDE" ligar
 		fi
@@ -57,20 +67,37 @@ pc-ligar)
 		sleep 0.5
 	done
 	systemctl --user stop "$PC"
-	aviso "O PC continua bloqueado" "$(desde "$PC" | grep -i '^error' | tail -n 1)"
+	aviso "Não ligou" "$(desde "$PC" | grep -iE '^(error|live: off)' | tail -n 1)"
 	exit 1
 	;;
 pc-desligar)
 	# Encerrar a chamada precisa do mouse. Tem 8 segundos; depois o PC é bloqueado de qualquer jeito.
-	systemctl --user is-active -q "$PC" && timeout 8 /usr/bin/python3 "$VOZ_CLAUDE" desligar
+	systemctl --user is-active -q "$PC" && [ ! -s "$CHAVE" ] && timeout 8 /usr/bin/python3 "$VOZ_CLAUDE" desligar
 	systemctl --user stop "$PC"
-	aviso "PC bloqueado" "O Claude não usa mais o mouse nem o teclado."
+	aviso "Desligado" "Microfone fechado; ninguém usa o mouse nem o teclado."
 	;;
 pc-servico) # usado pelo systemd
 	# Um compartilhamento antigo segura a porta, e só quem abre o cérebro pode pedir o PC inteiro.
 	"$HOME/.local/bin/freefall" stop >/dev/null 2>&1
 	for _ in $(seq 20); do (exec 3<>/dev/tcp/127.0.0.1/8775) 2>/dev/null || break; sleep 0.3; done
+	if [ -s "$CHAVE" ]; then
+		# Ligar pelo ícone já é a autorização, e o comum não pergunta nada. Senha, assinatura e pagamento perguntam sempre.
+		export FREEFALL_LIVE_LOCAL=1 FREEFALL_DRIVE_ASK=off FREEFALL_CONFIRMATIONS=false PYTHONUNBUFFERED=1
+		case "$(head -c 3 "$CHAVE")" in
+		sk-)
+			export OPENAI_API_KEY="$(<"$CHAVE")" FREEFALL_LIVE_PROVIDER=openai-realtime:gpt-realtime-2.1 FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-cedar}"
+			export FREEFALL_GROUNDER=openai:gpt-6-luna FREEFALL_PROVIDER=openai:gpt-6-luna
+			;;
+		*)
+			export GEMINI_API_KEY="$(<"$CHAVE")" FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-Charon}"
+			export FREEFALL_PROVIDER=gemini:gemini-3.1-flash-lite
+			;;
+		esac
+	fi
 	exec "$HOME/.local/bin/freefall" --serve --mode drive --seconds 14400
+	;;
+pc-limpar) # usado pelo systemd: o microfone sem eco não fica para trás
+	pactl list short modules 2>/dev/null | awk '/source_name=freefall_mic/ {print $1}' | xargs -r -n1 pactl unload-module
 	;;
 *) sed -n '2,7p' "$0"; exit 2 ;;
 esac

@@ -1,0 +1,134 @@
+"""Open an app, a folder of the user's or a web address on a Linux desktop, at
+once: no menu to click through, no shell."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import unicodedata
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..types import ToolSpec
+
+OPEN = ToolSpec(
+    "open",
+    "Open an app by its name (Chrome, calculator, files, browser) or a web address (https://...). Much faster than "
+    "clicking. The window shows up on the screen a moment later.",
+    {"type": "object", "properties": {"what": {"type": "string"}}, "required": ["what"]},
+)
+DIRS = (
+    Path.home() / ".local/share/applications",
+    Path("/usr/local/share/applications"),
+    Path("/usr/share/applications"),
+    Path("/var/lib/snapd/desktop/applications"),
+    Path("/var/lib/flatpak/exports/share/applications"),
+)
+BROWSER = {"browser", "navegador", "web browser", "navegador web", "internet", "navegador da web"}
+SITE = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?", re.I)
+FIELDS = {"Name": 0, "GenericName": 1, "Keywords": 2}
+
+
+def plain(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
+def entries(dirs=DIRS) -> dict[str, list[list[str]]]:
+    """Desktop id -> its names, its generic names and its keywords, in every
+    language. The user's own entry hides the system's with the same id."""
+    found: dict[str, list[list[str]]] = {}
+    hidden = set()
+    desktop = set(os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")) - {""}
+    for folder in dirs:
+        for path in sorted(folder.glob("*.desktop")) if folder.is_dir() else ():
+            if path.name in found or path.name in hidden:
+                continue
+            names: list[list[str]] = [[], [], []]
+            try:
+                section = path.read_text("utf-8", "replace").split("[Desktop Entry]", 1)[1].split("\n[", 1)[0]
+            except (OSError, IndexError):
+                continue
+            for line in section.splitlines():
+                key, _, value = line.partition("=")
+                key = key.strip()
+                if key in ("NoDisplay", "Hidden") and value.strip().lower() == "true":
+                    hidden.add(path.name)
+                elif key in ("OnlyShowIn", "NotShowIn"):
+                    if bool(desktop & set(value.strip().split(";"))) == (key == "NotShowIn"):
+                        hidden.add(path.name)  # another desktop's own tool
+                elif (kind := FIELDS.get(key.split("[")[0])) is not None:
+                    names[kind] += [plain(v) for v in value.split(";") if plain(v)]
+            if path.name not in hidden:
+                found[path.name] = names
+    return found
+
+
+def find(what: str, apps: dict[str, list[list[str]]]) -> str | None:
+    """The entry whose name fits best: the same name, then all the words in a
+    name, then the generic name or a keyword ("calculadora", "navegador")."""
+    want = plain(what)
+    if not want:
+        return None
+    ranked = []
+    for app, (names, generic, keywords) in apps.items():
+        for rank, hit in enumerate(
+            (
+                want in names,
+                want in generic,
+                any(set(want.split()) <= set(n.split()) for n in names),
+                any(set(want.split()) <= set(n.split()) for n in generic),
+                want in keywords,
+                plain(app.removesuffix(".desktop").rsplit(".", 1)[-1]) == want,
+            )
+        ):
+            if hit:
+                ranked.append((rank, min(map(len, names), default=99), app))
+                break
+    return min(ranked)[2] if ranked else None
+
+
+def clean_env() -> dict[str, str]:
+    """What an app gets: neither our keys nor the AppImage's libraries."""
+    ours = re.compile(r"FREEFALL_|.*(?:_KEY|_TOKEN|_SECRET)$|LD_|PYTHON|APPDIR|APPIMAGE|ARGV0|OWD|SSL_CERT")
+    return {k: v for k, v in os.environ.items() if not ours.match(k)}
+
+
+async def run(*command: str) -> tuple[int, str]:
+    p = await asyncio.create_subprocess_exec(
+        *command,
+        env=clean_env(),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(5):
+            out = await p.stdout.readline()
+            return await p.wait(), out.decode().strip()
+    except TimeoutError:
+        return 0, ""  # a scope lives as long as the app: it is running
+
+
+async def open_it(what: str = "", run=run, dirs=DIRS) -> dict:
+    what = what.strip()
+    # Its own scope: an app opened by voice stays when Freefall is turned off.
+    scope = ("systemd-run", "--user", "--scope", "--collect", "--quiet")
+    if SITE.fullmatch(what):
+        url = what if "://" in what else f"https://{what}"
+        if urlsplit(url).username is not None:
+            return {"ok": False, "error": "no sign-in data in an address"}
+        code, _ = await run(*scope, "xdg-open", url)
+        return {"ok": code == 0, "opened": url}
+    apps = entries(dirs)
+    app = None
+    if plain(what) in BROWSER:
+        _, app = await run("xdg-settings", "get", "default-web-browser")
+    app = app or find(what, apps)
+    if not app:
+        # Many entries carry only the English name: the model knows which one is meant.
+        known = sorted({names[0] for names, _, _ in apps.values() if names})
+        return {"ok": False, "error": f"no app called {what[:60]!r}; open one of these names", "apps": known[:150]}
+    code, _ = await run(*scope, "gtk-launch", app)
+    return {"ok": code == 0, "opened": app.removesuffix(".desktop")}

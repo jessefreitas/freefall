@@ -1,12 +1,13 @@
 [Unit]
-Description=Freefall no PC inteiro: o agente vê a tela e usa o mouse e o teclado (ligar e desligar: ícone na barra de cima)
+Description=Freefall: conversa em tempo real que vê a tela e usa o mouse e o teclado (ícone na barra de cima)
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-# Uma janela pergunta "Permitir?" a cada vez que liga. Desliga sozinho depois de 4 horas.
+# Com a chave da voz, ligar pelo ícone já autoriza; sem ela, uma janela pergunta "Permitir?". Desliga sozinho depois de 4 horas.
 ExecStart=%h/.local/bin/falar pc-servico
 ExecStop=%h/.local/bin/freefall stop
+ExecStopPost=%h/.local/bin/falar pc-limpar
 Environment=FREEFALL_PROVIDER=fake:demo FREEFALL_APP_ID=freefall-voz
 KillMode=mixed
 SuccessExitStatus=143

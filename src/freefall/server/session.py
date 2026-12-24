@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -349,6 +350,7 @@ class Session:
         # The brain's half of the owner proof (Hub.owner_proof), sent back in
         # session.created so the app knows this is the brain it started.
         self.owner_proof = None
+        self.live_audio = self.live_audio_task = None  # live_here()
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -396,7 +398,18 @@ class Session:
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
+    def live_here(self):
+        """Talk through this computer's own microphone and speaker (Linux,
+        FREEFALL_LIVE_LOCAL=1): only for the app that started this brain."""
+        if self.owner and self.platform == "linux" and os.environ.get("FREEFALL_LIVE_LOCAL") == "1":
+            from ..audio.live_local import LiveAudio
+
+            self.live_audio = LiveAudio(self)
+            self.live_audio_task = asyncio.create_task(self.live_audio.run())
+
     async def emit(self, kind, **data):
+        if self.live_audio is not None and kind == "live.activity" and data.get("interrupted"):
+            self.live_audio.hush()
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -413,6 +426,9 @@ class Session:
 
     async def emit_media(self, kind, payload):
         """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
+        if self.live_audio is not None and kind == 3:
+            self.live_audio.play(payload)
+            return
         if self.ws is not None and payload:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
@@ -512,6 +528,7 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        self.live_here()
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -1503,6 +1520,8 @@ class Session:
             backend = None
             try:
                 backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                if speak and hasattr(backend, "speak"):
+                    backend.speak = True  # OpenAI answers in text unless asked for a voice
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1513,7 +1532,12 @@ class Session:
                 decider = get_decider(cfg.decider, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                extras = {}
+                if self.live_audio is not None:
+                    from ..live.opener import open_it
+
+                    extras = {"persona": self.live_audio.persona, "opener": open_it}
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak, **extras)
                 await agent.start()
                 break
             except Exception as exc:
@@ -1717,6 +1741,9 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            if self.live_audio_task is not None:
+                self.live_audio_task.cancel()
+                await asyncio.gather(self.live_audio_task, return_exceptions=True)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

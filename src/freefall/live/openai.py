@@ -63,6 +63,7 @@ class OpenAIRealtimeBackend:
         silence_ms: int = 300,
         speak: bool = False,
         transcribe: str | None = "gpt-4o-mini-transcribe",
+        voice: str | None = None,
     ):
         if not api_key:
             raise ProviderError(f"no {self.vendor} API key")
@@ -73,6 +74,7 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
+        self.voice = voice
         self._ws = None
         self._cm = None
         self._lock = asyncio.Lock()
@@ -109,6 +111,8 @@ class OpenAIRealtimeBackend:
             ],
             "tool_choice": "auto",
         }
+        if self.voice:
+            session["audio"]["output"] = {"voice": self.voice}
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -245,5 +249,6 @@ def create(model: str, config, **kw) -> OpenAIRealtimeBackend:
         model or "gpt-realtime-2.1",
         api_key=config.api_key("openai"),
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
+        voice=config.live_voice,
         **kw,
     )

@@ -341,7 +341,14 @@ impl freefall_client_core::backend::Accessibility for FocusWatch {
         // The click or key just before may still be moving the focus.
         std::thread::sleep(Duration::from_millis(120));
         let focus = self.focus.lock().map_err(|_| "the focus watch failed")?.clone();
-        let o = focus.ok_or("no app said which field has focus")?;
+        // Many apps never say it (a browser without a screen reader). With
+        // confirmations off, only a field known to be a password one asks.
+        let Some(o) = focus else {
+            return match crate::turned_off("FREEFALL_CONFIRMATIONS") {
+                true => Ok(false),
+                false => Err("no app said which field has focus".into()),
+            };
+        };
         let role: u32 = self.source.call(&o.bus, &o.path, ACCESSIBLE, "GetRole", &())?;
         let name: String = self.source.call(&o.bus, &o.path, ACCESSIBLE, "GetRoleName", &())?;
         let states: Vec<u32> = self.source.call(&o.bus, &o.path, ACCESSIBLE, "GetState", &())?;

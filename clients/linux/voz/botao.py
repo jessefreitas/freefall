@@ -1,9 +1,8 @@
 #!/usr/bin/python3
 """Botão do Freefall na barra de cima, ao lado do relógio.
 
-Liga e desliga duas coisas: o PC inteiro para o Claude, com a voz do app dele
-(clique do meio também), e a voz própria do Freefall. O estado vem do systemd
-por aviso, sem ficar consultando.
+Liga e desliga a conversa com o PC (clique do meio também) e guarda a chave da
+voz. O estado vem do systemd por aviso, sem ficar consultando.
 """
 
 import os
@@ -20,12 +19,8 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 # unidade: (texto ligado, texto desligado, rótulo para ligar, para desligar, comandos do `falar`)
 UNIDADES = {
     "freefall-pc.service": (
-        "PC liberado para o Claude", "PC bloqueado",
-        "Falar com o Claude e liberar o PC", "Parar e bloquear o PC", ("pc-ligar", "pc-desligar"),
-    ),
-    "freefall-voz.service": (
-        "Voz do Freefall ligada: ouvindo", "Voz do Freefall desligada",
-        "Ligar a voz do Freefall", "Desligar a voz do Freefall", ("ligar", "desligar"),
+        "Ligado: ouvindo e usando o PC", "Desligado",
+        "Conversar", "Desligar", ("pc-ligar", "pc-desligar"),
     ),
 }  # fmt: skip
 AQUI = Path(__file__).resolve().parent
@@ -47,8 +42,6 @@ class Botao:
         for unidade in UNIDADES:
             estado, acao = Gtk.MenuItem(sensitive=False), Gtk.MenuItem()
             acao.connect("activate", self.alternar, unidade)
-            if self.itens:
-                menu.append(Gtk.SeparatorMenuItem())
             menu.append(estado)
             menu.append(acao)
             caminho = self.chamar(RAIZ, f"{SYSTEMD}.Manager", "LoadUnit", GLib.Variant("(s)", (unidade,))).unpack()[0]
@@ -57,6 +50,10 @@ class Botao:
                 SYSTEMD, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                 caminho, None, Gio.DBusSignalFlags.NONE, lambda *_: self.mostrar(),
             )  # fmt: skip
+        chave = Gtk.MenuItem(label="Chave da voz…")
+        chave.connect("activate", lambda _: self.falar("chave"))
+        menu.append(Gtk.SeparatorMenuItem())
+        menu.append(chave)
         menu.show_all()
         self.indicador.set_menu(menu)
         self.indicador.set_secondary_activate_target(self.itens["freefall-pc.service"][2])
@@ -88,6 +85,9 @@ class Botao:
 
     def alternar(self, _item, unidade):
         comando = UNIDADES[unidade][4][self.ligado(unidade)[0]]
+        self.falar(comando)
+
+    def falar(self, comando):
         subprocess.Popen([FALAR, comando], stdout=subprocess.DEVNULL, start_new_session=True)
 
 

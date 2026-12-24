@@ -265,6 +265,7 @@ class Config:
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-live-1"
+    live_voice: str = ""  # the vendor's name of the voice ("Charon", "cedar"); "" = its default
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 

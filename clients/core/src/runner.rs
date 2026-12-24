@@ -434,6 +434,10 @@ fn wait_for_task<T: Transport>(
     Err(TASK_TIMEOUT.into())
 }
 
+/// How old the screen the agent sees may get while it is served: every action
+/// waits for a frame from after the one before it.
+const SERVE_FRAME: Duration = Duration::from_millis(300);
+
 /// `--serve`: answer the brain and refresh the frame until time is up or the
 /// user stops. A task that ends does not end the run, and neither does the
 /// budget count as a failure: nothing was asked for that could time out.
@@ -449,7 +453,7 @@ fn serve<T: Transport>(
         if remaining.is_zero() {
             return Ok(());
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if now.saturating_sub(last_frame) >= SERVE_FRAME {
             c.capture_once()?;
             last_frame = elapsed();
         }

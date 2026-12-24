@@ -115,6 +115,26 @@ class Devices:
                 p.kill()
                 await p.wait()
 
+    async def stream(self, rate: int) -> asyncio.subprocess.Process:
+        """A player that stays open, for a voice that comes in pieces: write
+        PCM16 to its stdin. hush() ends it at once."""
+        device = _SINK if self.module else self.sink
+        self.player = await asyncio.create_subprocess_exec(
+            "pacat",
+            "--playback",
+            *([f"--device={device}"] if device else []),
+            "--raw",
+            "--format=s16le",
+            f"--rate={rate}",
+            "--channels=1",
+            "--latency-msec=60",
+            "--client-name=Freefall",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        return self.player
+
     def hush(self) -> None:
         if self.player is not None and self.player.returncode is None:
             self.player.kill()
