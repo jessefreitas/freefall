@@ -61,9 +61,10 @@ pc-ligar)
 	exit 1
 	;;
 pc-desligar)
-	systemctl --user stop "$PC" # primeiro o mouse e o teclado
+	# Encerrar a chamada precisa do mouse. Tem 8 segundos; depois o PC é bloqueado de qualquer jeito.
+	systemctl --user is-active -q "$PC" && timeout 8 /usr/bin/python3 "$VOZ_CLAUDE" desligar
+	systemctl --user stop "$PC"
 	aviso "PC bloqueado" "O Claude não usa mais o mouse nem o teclado."
-	exec /usr/bin/python3 "$VOZ_CLAUDE" desligar
 	;;
 pc-servico) # usado pelo systemd
 	# Um compartilhamento antigo segura a porta, e só quem abre o cérebro pode pedir o PC inteiro.
