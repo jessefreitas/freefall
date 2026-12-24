@@ -53,3 +53,21 @@ def test_nothing_is_clicked_when_the_button_is_not_there():
     s = Screen(works=0)  # the call is open: only the other button is on the screen
     assert not voz.apertar(s, "botao-falar.png", (36, 10), "x", 5)
     assert s.clicks == []
+
+
+def test_a_slow_start_warns_the_person_once():
+    warned = []
+    assert not voz.apertar(Screen(works=0), "botao-falar.png", (36, 10), "x", 20, lambda: warned.append(1))
+    assert warned == [1]
+
+
+def test_turning_it_off_midway_is_not_reported_as_a_failure(monkeypatch):
+    said = []
+    monkeypatch.setattr(voz, "abrir", lambda *link: None)
+    monkeypatch.setattr(voz, "Freefall", lambda: None)
+    monkeypatch.setattr(voz, "apertar", lambda *a: False)
+    monkeypatch.setattr(voz, "aviso", lambda *a: said.append(a))
+    monkeypatch.setattr(voz, "ligado", lambda: False)
+    assert voz.main("ligar") == 1 and said == []
+    monkeypatch.setattr(voz, "ligado", lambda: True)
+    assert voz.main("ligar") == 1 and len(said) == 1

@@ -94,14 +94,18 @@ class Freefall:
         return "(ok)" in r["content"][0]["text"]
 
 
-def apertar(f, imagem, onde, para, ate):
+def apertar(f, imagem, onde, para, ate, demora=None):
     """Procura o botão até `ate` segundos, clica e confere que ele sumiu.
 
     Uma página que ainda está abrindo mostra o botão antes de obedecer a ele. Os
     dois botões trocam de lugar com a chamada: se este continua lá, não valeu.
+    `demora` é chamada uma vez se em 8 segundos o botão ainda não apareceu.
     """
-    botao, fim = Image.open(AQUI / imagem), time.monotonic() + ate
-    while time.monotonic() < fim:
+    botao, inicio = Image.open(AQUI / imagem), time.monotonic()
+    while time.monotonic() < inicio + ate:
+        if demora and time.monotonic() > inicio + 8:
+            demora()
+            demora = None
         x, y, nota = achar(f.tela(), botao)
         if nota >= CERTEZA and f.clicar(x + onde[0], y + onde[1], para):
             for _ in range(6):
@@ -112,12 +116,23 @@ def apertar(f, imagem, onde, para, ate):
     return False
 
 
+def esperando():
+    aviso("Ainda ligando a voz", "Se o app do Claude mostrar uma pergunta, responda nela. Eu continuo em seguida.")
+
+
+def ligado():
+    return (
+        subprocess.run(["systemctl", "--user", "is-active", "-q", "freefall-pc.service"], check=False).returncode == 0
+    )
+
+
 def main(pedido):
     try:
         if pedido == "ligar":
             abrir(SESSAO_NOVA)
-            # Espera longa: o app pode estar fechado e levar um tempo para abrir.
-            if apertar(Freefall(), "botao-falar.png", (36, 10), "App do Claude: botão Falar com o Claude", 40):
+            # Espera longa: o app pode estar fechado, ou perguntando se a pasta é de confiança. Quem responde é a pessoa.
+            para = "App do Claude: botão Falar com o Claude"
+            if apertar(Freefall(), "botao-falar.png", (36, 10), para, 90, esperando):
                 aviso("Pode falar com o Claude", "Para parar: o ícone na barra de cima.")
                 return 0
         else:
@@ -130,6 +145,8 @@ def main(pedido):
                 return 0
     except (OSError, RuntimeError, ValueError, StopIteration) as erro:
         print(erro, file=sys.stderr)
+    if pedido == "ligar" and not ligado():
+        return 1  # a pessoa desligou no meio
     if pedido == "ligar":
         aviso("Falta ligar a voz", "Clique em Falar com o Claude, no app dele.")
     else:
