@@ -30,7 +30,7 @@ CAIXA = ("Prompt",)
 PASTA = ("Pasta:", "Folder:")
 CASA = "Freefall"
 janela = None
-PERMITIR = ("Permitir", "Allow")
+PERMITIR = ("Permitir", "Sempre permitir", "Allow", "Always allow")
 PAPEIS = [Atspi.Role.BUTTON, Atspi.Role.TOGGLE_BUTTON, Atspi.Role.ENTRY]
 
 
@@ -160,10 +160,7 @@ def chegar(sessao, ate, a_vista):
                 print("error: falta uma resposta sua na janela do Claude:", no.get_name(), file=sys.stderr)
                 return 3
             pedido, prontos = time.monotonic(), 0
-        elif achar(FALAR) and prontos == 2 and (pasta := achar(PASTA)) and CASA not in pasta.get_name():
-            print("error: a conversa abriria em outra pasta:", pasta.get_name(), file=sys.stderr)
-            return 3
-        elif achar(FALAR):
+        elif achar(FALAR) and ((pasta := achar(PASTA)) is None or CASA in pasta.get_name()):
             prontos += 1
             if prontos == 3:
                 return 0

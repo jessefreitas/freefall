@@ -10,13 +10,25 @@ VOZ=freefall-voz.service
 PC=freefall-pc.service
 # Uma cópia do app do Claude só para a voz: perfil e login próprios, separada do app do dia a dia.
 APP="$HOME/.local/share/freefall/claude-app"
-SESSAO="claude://code/new?folder=$(printf %s "$HOME/Freefall" | sed 's|/|%2F|g')&source=desktop_action"
-# Um link que diz a pasta faz o app perguntar se ela é de confiança, sempre. Depois da primeira vez ele já
-# abre na última pasta usada; o programa confere que é a da assistente.
-NOVA="claude://code/new?source=desktop_action"
+CASA="$HOME/Freefall"
 BOTOES="$HOME/.local/share/freefall/voz/app_claude.py"
+[ -f "$HOME/.config/freefall/voz.env" ] && . "$HOME/.config/freefall/voz.env" # opcional: FREEFALL_AGENT, o Claude Code a usar
 perfil() { mkdir -p -m 700 "$APP"/{config,data,cache}; export XDG_CONFIG_HOME="$APP/config" XDG_DATA_HOME="$APP/data" XDG_CACHE_HOME="$APP/cache"; }
 fechar_app() { pgrep -f -- '^/usr/lib/claude-desktop/claude-desktop.*--freefall-voz' | xargs -r kill 2>/dev/null; }
+# A voz só sabe o que está escrito na conversa: a primeira mensagem conta quem ela é e o que ela lembra.
+# A mesma conversa serve o dia todo; se a pessoa mexeu na memória à mão, começa outra. A do dia seguinte
+# é preparada ao desligar, para ligar não demorar mais por isso.
+conversa() {
+	local id
+	id=$(cat "$APP/conversa" 2>/dev/null)
+	if [ -z "$id" ] || ! cmp -s "$CASA/memoria.md" "$APP/memoria.vista"; then
+		id=$(cat /proc/sys/kernel/random/uuid)
+		(cd "$CASA" && { cat abertura.md memoria.md | timeout 90 "${FREEFALL_AGENT:-claude}" -p --session-id "$id"; } >/dev/null 2>&1) || { echo "error: o Claude Code não abriu a conversa" >&2; return 1; }
+		echo "$id" >"$APP/conversa"
+		cp "$CASA/memoria.md" "$APP/memoria.vista"
+	fi
+	echo "claude://resume?session=$id"
+}
 aviso() { notify-send -a Freefall -i freefall-voz "$1" "${2:-}" 2>/dev/null || true; echo "$1 ${2:-}"; }
 desde() { journalctl --user -u "$1" --since "@$INICIO" -o cat 2>/dev/null; }
 
@@ -51,6 +63,7 @@ entrar)
 	systemctl --user is-active -q "$PC" && "$0" desligar
 	rm -f "$APP/pronto"
 	aviso "Preparar a voz do Claude" "Responda às perguntas da janela. Para entrar, use o e-mail, não o botão do Google."
+	SESSAO=$(conversa) || { aviso "O preparo não começou" "O Claude Code não respondeu. Tente de novo pelo ícone."; exit 1; }
 	claude-desktop --force-renderer-accessibility --freefall-voz "$SESSAO" >/dev/null 2>&1 9>&- &
 	if /usr/bin/python3 "$BOTOES" entrar "$SESSAO" 9>&-; then
 		touch "$APP/pronto"
@@ -64,18 +77,25 @@ entrar)
 estado) systemctl --user is-active "$PC" ;;
 log) journalctl --user -u "$VOZ" -u "$PC" -o short -n "${2:-40}" --no-pager ;;
 voz-servico) # usado pelo systemd: a voz do Claude, numa tela que ninguém vê
+	SESSAO=$(conversa) || exit 1
 	perfil
 	export DISPLAY=:77 XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=
 	Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 	sleep 0.5
-	claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$NOVA" >/dev/null 2>&1 &
-	/usr/bin/python3 "$BOTOES" conversar "$NOVA"
+	claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$SESSAO" >/dev/null 2>&1 &
+	/usr/bin/python3 "$BOTOES" conversar "$SESSAO"
 	fim=$?
 	[ $fim -eq 3 ] && rm -f "$APP/pronto" # uma pergunta que só a pessoa responde
 	exit $fim
 	;;
+preparar-conversa) # usado ao desligar
+	[ -n "$(find "$APP/conversa" -mmin -720 2>/dev/null)" ] || rm -f "$APP/conversa"
+	conversa >/dev/null
+	;;
 voz-fim) # usado pelo systemd: a conversa acabou, e o PC desliga também
 	fechar_app
+	cp "$CASA/memoria.md" "$APP/memoria.vista" 2>/dev/null # o que ela mesma anotou não pede outra conversa
+	systemd-run --user -q --collect "$0" preparar-conversa
 	[ "${SERVICE_RESULT:-}" != success ] || systemctl --user stop --no-block "$PC"
 	;;
 pc-servico) # usado pelo systemd

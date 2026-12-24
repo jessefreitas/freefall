@@ -11,6 +11,7 @@ rm -f "$D"/voz_claude.py "$D"/botao-falar.png "$D"/botao-encerrar.png # a versã
 install -m 644 freefall-voz.service freefall-pc.service freefall-voz-botao.service "$U/"
 sed "s|@HOME@|$HOME|" freefall-voz.desktop >"$A/freefall-voz.desktop"
 install -m 644 ../packaging/freefall.svg "$I/freefall-voz.svg"
+install -D -m 600 assistente/abertura.md ~/Freefall/abertura.md
 # A casa da assistente é de quem usa: nunca sobrescreve o que já está lá.
 mkdir -p ~/Freefall
 for f in CLAUDE.md memoria.md .claude/settings.json; do
