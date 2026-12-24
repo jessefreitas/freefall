@@ -11,6 +11,9 @@ PC=freefall-pc.service
 # Uma cópia do app do Claude só para a voz: perfil e login próprios, separada do app do dia a dia.
 APP="$HOME/.local/share/freefall/claude-app"
 SESSAO="claude://code/new?folder=$(printf %s "$HOME/Freefall" | sed 's|/|%2F|g')&source=desktop_action"
+# Um link que diz a pasta faz o app perguntar se ela é de confiança, sempre. Depois da primeira vez ele já
+# abre na última pasta usada; o programa confere que é a da assistente.
+NOVA="claude://code/new?source=desktop_action"
 BOTOES="$HOME/.local/share/freefall/voz/app_claude.py"
 perfil() { mkdir -p -m 700 "$APP"/{config,data,cache}; export XDG_CONFIG_HOME="$APP/config" XDG_DATA_HOME="$APP/data" XDG_CACHE_HOME="$APP/cache"; }
 fechar_app() { pgrep -f -- '^/usr/lib/claude-desktop/claude-desktop.*--freefall-voz' | xargs -r kill 2>/dev/null; }
@@ -65,8 +68,8 @@ voz-servico) # usado pelo systemd: a voz do Claude, numa tela que ninguém vê
 	export DISPLAY=:77 XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=
 	Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 	sleep 0.5
-	claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$SESSAO" >/dev/null 2>&1 &
-	/usr/bin/python3 "$BOTOES" conversar "$SESSAO"
+	claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$NOVA" >/dev/null 2>&1 &
+	/usr/bin/python3 "$BOTOES" conversar "$NOVA"
 	fim=$?
 	[ $fim -eq 3 ] && rm -f "$APP/pronto" # uma pergunta que só a pessoa responde
 	exit $fim

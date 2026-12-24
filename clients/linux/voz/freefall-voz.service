@@ -8,6 +8,9 @@ StartLimitIntervalSec=120
 StartLimitBurst=4
 
 [Service]
+# A conversa vem antes de compilações e testes.
+CPUWeight=1000
+IOWeight=1000
 ExecStart=%h/.local/bin/falar voz-servico
 ExecStopPost=%h/.local/bin/falar voz-fim
 Environment=PYTHONUNBUFFERED=1

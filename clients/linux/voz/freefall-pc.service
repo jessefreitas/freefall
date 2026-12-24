@@ -4,6 +4,9 @@ After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
+# A conversa vem antes de compilações e testes.
+CPUWeight=1000
+IOWeight=1000
 # Ligar pelo ícone já autoriza. Desliga sozinho depois de 4 horas.
 ExecStart=%h/.local/bin/falar pc-servico
 ExecStop=%h/.local/bin/freefall stop

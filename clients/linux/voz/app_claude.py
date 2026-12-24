@@ -23,9 +23,12 @@ from gi.repository import Atspi, GLib  # noqa: E402
 MARCA = "--freefall-voz"
 FALAR = ("Falar com o Claude", "Talk to Claude")
 ENCERRAR = ("Encerrar chamada", "End call")
-ENTRAR = ("Continuar com", "Continue with", "Começar", "Get started")
+ENTRAR = ("Continuar com o Google", "Continuar com e-mail", "Continue with Google", "Continue with email")
+COMECAR = ("Começar", "Get started")
 CONFIAR = ("Confiar no espaço de trabalho", "Trust workspace", "Trust this workspace")
 CAIXA = ("Prompt",)
+PASTA = ("Pasta:", "Folder:")
+CASA = "Freefall"
 janela = None
 PERMITIR = ("Permitir", "Allow")
 PAPEIS = [Atspi.Role.BUTTON, Atspi.Role.TOGGLE_BUTTON, Atspi.Role.ENTRY]
@@ -76,10 +79,11 @@ def botoes():
     return achados
 
 
-def achar(nomes):
+def achar(nomes, exato=False):
     for no in botoes():
         try:
-            if any((no.get_name() or "").startswith(nome) for nome in nomes):
+            texto = no.get_name() or ""
+            if texto in nomes if exato else texto.startswith(nomes):
                 return no
         except GLib.Error:
             continue
@@ -96,12 +100,14 @@ def esperar(nomes, ate):
 
 
 def apertar(nomes, depois, ate):
-    """Aperta e confere: uma página que ainda está abrindo mostra o botão antes de obedecer a ele."""
+    """Aperta e confere. O mesmo botão desfaz o que fez: com o PC lento, apertar de novo cedo demais cortaria a chamada."""
     fim = time.monotonic() + ate
     while time.monotonic() < fim:
+        if achar(depois):
+            return True
         if no := achar(nomes):
             Atspi.Action.do_action(no, 0)
-            if esperar(depois, 3):
+            if esperar(depois, 20):
                 return True
         time.sleep(0.3)
     return False
@@ -112,16 +118,30 @@ def aviso(titulo, texto):
 
 
 def acompanhar(escondida):
-    """Até a chamada acabar. Uma pergunta numa tela que ninguém vê pararia a conversa calada."""
-    faltas, avisado = 0, False
-    while faltas < 3:
-        time.sleep(2)
-        faltas = 0 if achar(ENCERRAR) else faltas + 1
+    """Até a chamada acabar: só vale ver o botão de falar de volta, pois um PC lento às vezes não responde à leitura.
+
+    Uma pergunta numa tela que ninguém vê pararia a conversa calada: a pessoa é avisada.
+    """
+    voltas, avisado = 0, False
+    while voltas < 3 and copia() is not None:
+        time.sleep(1.5)
+        voltas = voltas + 1 if achar(FALAR) and not achar(ENCERRAR) else 0
         pergunta = escondida and achar(PERMITIR) is not None
         if pergunta and not avisado:
             print("error: o app pediu uma permissão", file=sys.stderr, flush=True)
             aviso("A assistente parou para pedir permissão", "Para responder: ícone, Preparar a voz do Claude.")
         avisado = pergunta
+
+
+def prioridade():
+    """A voz não pode picotar porque há uma compilação rodando. O app cria o próprio grupo de processos: é nele que vale."""
+    try:
+        with open(f"/proc/{janela[0]}/cgroup", encoding="ascii") as f:
+            grupo = f.read().strip().rsplit("/", 1)[-1]
+    except (OSError, TypeError):
+        return
+    comando = ["systemctl", "--user", "set-property", "--runtime", grupo, "CPUWeight=1000", "IOWeight=1000"]
+    subprocess.run(comando, check=False, capture_output=True)
 
 
 def chegar(sessao, ate, a_vista):
@@ -130,14 +150,19 @@ def chegar(sessao, ate, a_vista):
     O app às vezes perde o endereço enquanto carrega e fica na tela inicial: aí ele é pedido de novo.
     0 pronto; 1 não deu; 3 falta uma resposta que só a pessoa dá, e a janela não está à vista.
     """
-    fim, pedido, prontos = time.monotonic() + ate, time.monotonic(), 0
+    fim, pedido, prontos, perguntas = time.monotonic() + ate, time.monotonic(), 0, 0
     while time.monotonic() < fim:
         time.sleep(0.4)
-        if achar((*ENTRAR, *CONFIAR)):
-            if not a_vista:
-                print("error: falta uma resposta sua na janela do Claude", file=sys.stderr)
+        no = achar((*ENTRAR, *CONFIAR)) or achar(COMECAR, exato=True)
+        perguntas = perguntas + 1 if no else 0  # algumas perguntas piscam enquanto o app confere a resposta guardada
+        if no:
+            if not a_vista and perguntas == 8:
+                print("error: falta uma resposta sua na janela do Claude:", no.get_name(), file=sys.stderr)
                 return 3
             pedido, prontos = time.monotonic(), 0
+        elif achar(FALAR) and prontos == 2 and (pasta := achar(PASTA)) and CASA not in pasta.get_name():
+            print("error: a conversa abriria em outra pasta:", pasta.get_name(), file=sys.stderr)
+            return 3
         elif achar(FALAR):
             prontos += 1
             if prontos == 3:
@@ -152,9 +177,10 @@ def chegar(sessao, ate, a_vista):
 
 
 def falar():
-    if not apertar(FALAR, ENCERRAR, 30):
+    if not apertar(FALAR, ENCERRAR, 40):
         print("error: o botão da voz não respondeu", file=sys.stderr)
         return False
+    prioridade()
     print("listening", flush=True)
     return True
 
@@ -167,8 +193,11 @@ def entrar(sessao):
     if falta := chegar(sessao, 900, True):
         return falta
     subprocess.run(["systemctl", "--user", "start", "freefall-pc.service"], check=False)
-    if not falar():
-        return 1
+    if not falar():  # a janela está à vista: a própria pessoa pode apertar
+        aviso("Aperte o botão da voz na janela", "É o último, ao lado do microfone.")
+        while esperar(ENCERRAR, 5) is None:
+            if copia() is None:
+                return 1
     aviso("Fale com ela", "Peça para abrir a calculadora e responda às permissões. Depois, Encerrar chamada.")
     acompanhar(False)
     return 0
