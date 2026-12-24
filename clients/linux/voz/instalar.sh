@@ -21,6 +21,9 @@ for f in CLAUDE.md memoria.md; do
 done
 # A conversa da voz carrega só o que é dela: sem as regras, os plugins e os conectores das sessões de trabalho.
 [ -e ~/Freefall/.claude/settings.json ] || { mkdir -p ~/Freefall/.claude && sed "s|@HOME@|$HOME|g" assistente/.claude/settings.json >~/Freefall/.claude/settings.json && chmod 600 ~/Freefall/.claude/settings.json; }
+# As ferramentas do Freefall ficam sempre à mão na pasta da voz: sem isso, o primeiro passo de cada conversa é procurá-las.
+command -v claude >/dev/null && (cd ~/Freefall && claude mcp add-json -s local freefall \
+	"{\"type\":\"stdio\",\"command\":\"$HOME/.local/bin/freefall\",\"args\":[\"mcp\"],\"alwaysLoad\":true}" >/dev/null 2>&1) || true
 systemctl --user daemon-reload
 systemctl --user enable -q freefall-voz-botao.service
 systemctl --user restart freefall-voz-botao.service
