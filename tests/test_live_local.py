@@ -217,3 +217,22 @@ async def test_opening_needs_drive(talk):
     assert not (await s.live.tool_open("calculator"))["ok"]
     assert opener.OPEN.name == "open"
     await s.close()
+
+
+@in_loop
+async def test_another_agent_opens_apps_only_while_the_whole_computer_is_shared(monkeypatch):
+    opened = []
+
+    async def open_it(what):
+        opened.append(what)
+        return {"ok": True}
+
+    monkeypatch.setattr(opener, "open_it", open_it)
+    s = Session(Config())
+    s.platform, s.mode = "linux", "background"
+    with pytest.raises(ValueError):
+        await s.call("open", what="Chrome")
+    assert opened == []
+    monkeypatch.setattr(s, "validate_mode", lambda mode: None)
+    s.mode = "drive"
+    assert await s.call("open", what="Chrome") == {"ok": True} and opened == ["Chrome"]

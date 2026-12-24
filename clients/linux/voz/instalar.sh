@@ -10,6 +10,11 @@ install -m 644 ligado.svg desligado.svg botao-falar.png botao-encerrar.png "$D/"
 install -m 644 freefall-voz.service freefall-pc.service freefall-voz-botao.service "$U/"
 sed "s|@HOME@|$HOME|" freefall-voz.desktop >"$A/freefall-voz.desktop"
 install -m 644 ../packaging/freefall.svg "$I/freefall-voz.svg"
+# A casa da assistente é de quem usa: nunca sobrescreve o que já está lá.
+mkdir -p ~/Freefall
+for f in CLAUDE.md memoria.md .claude/settings.json; do
+	[ -e ~/Freefall/$f ] || install -D -m 600 "assistente/$f" ~/Freefall/$f
+done
 systemctl --user daemon-reload
 systemctl --user enable -q freefall-voz-botao.service
 systemctl --user restart freefall-voz-botao.service

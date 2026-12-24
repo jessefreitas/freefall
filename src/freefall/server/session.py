@@ -1818,6 +1818,14 @@ class Session:
                             log(f"refused run_task: {exc}")
                             raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
+            case "open":
+                self.idle()
+                self.validate_mode(self.mode)
+                if self.mode != "drive" or self.platform != "linux":
+                    raise ValueError("opening apps this way needs Drive mode on Linux")
+                from ..live.opener import open_it
+
+                return await open_it(str(args.get("what") or ""))
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)

@@ -2,7 +2,8 @@
 # falar — liga e desliga a conversa com o PC, sem terminal, pelo ícone na barra de cima.
 #   falar            liga se está desligado, desliga se está ligado
 #   falar pc-ligar | pc-desligar   conversa em tempo real, que vê a tela e usa o mouse e o teclado
-#   falar chave      guarda a chave da voz (Gemini ou OpenAI); sem ela, pc-ligar usa a voz do app do Claude
+#                    com a voz do app do Claude; quem ela é está em ~/Freefall (CLAUDE.md e memoria.md)
+#   falar chave      opcional: troca a voz do Claude por um modelo ao vivo pago (Gemini ou OpenAI)
 #   falar ligar | desligar | estado | log   a voz antiga (claude-omniforge e a VM do NOCA; "computador, ...")
 set -u
 S=freefall-voz.service
@@ -49,7 +50,6 @@ chave)
 	aviso "Chave da voz guardada" "Agora é só clicar em Conversar."
 	;;
 pc-ligar)
-	[ -s "$CHAVE" ] || "$0" chave # sem chave, segue com a voz do app do Claude
 	systemctl --user is-active -q "$S" && "$0" desligar # um microfone só
 	INICIO=$(date +%s)
 	systemctl --user reset-failed "$PC" 2>/dev/null
@@ -60,7 +60,6 @@ pc-ligar)
 			desde "$PC" | grep -q '^live: listening' && { aviso "Pode falar" "Para parar: o ícone ou Super+Esc."; exit 0; }
 			desde "$PC" | grep -q '^live: off' && break
 		elif desde "$PC" | grep -q '^serving'; then
-			aviso "PC liberado para o Claude" "Para parar: o ícone na barra de cima."
 			exec /usr/bin/python3 "$VOZ_CLAUDE" ligar
 		fi
 		systemctl --user is-active -q "$PC" || break
@@ -80,9 +79,11 @@ pc-servico) # usado pelo systemd
 	# Um compartilhamento antigo segura a porta, e só quem abre o cérebro pode pedir o PC inteiro.
 	"$HOME/.local/bin/freefall" stop >/dev/null 2>&1
 	for _ in $(seq 20); do (exec 3<>/dev/tcp/127.0.0.1/8775) 2>/dev/null || break; sleep 0.3; done
+	# Ligar pelo ícone já é a autorização, e o comum não pergunta nada. Senha, assinatura, pagamento
+	# e o que o próprio agente diz que apaga ou envia perguntam sempre.
+	export FREEFALL_DRIVE_ASK=off FREEFALL_CONFIRMATIONS=false PYTHONUNBUFFERED=1
 	if [ -s "$CHAVE" ]; then
-		# Ligar pelo ícone já é a autorização, e o comum não pergunta nada. Senha, assinatura e pagamento perguntam sempre.
-		export FREEFALL_LIVE_LOCAL=1 FREEFALL_DRIVE_ASK=off FREEFALL_CONFIRMATIONS=false PYTHONUNBUFFERED=1
+		export FREEFALL_LIVE_LOCAL=1
 		case "$(head -c 3 "$CHAVE")" in
 		sk-)
 			export OPENAI_API_KEY="$(<"$CHAVE")" FREEFALL_LIVE_PROVIDER=openai-realtime:gpt-realtime-2.1 FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-cedar}"

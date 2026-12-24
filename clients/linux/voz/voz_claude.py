@@ -16,13 +16,16 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 from PIL import Image
 
 AQUI = Path(__file__).resolve().parent
 FREEFALL = os.path.expanduser("~/.local/bin/freefall")
-SESSAO_NOVA = "claude://code/new?source=desktop_action"
+# A pasta traz a personalidade, a memória e as instruções da assistente.
+CASA = Path.home() / "Freefall"
+SESSAO_NOVA = f"claude://code/new?folder={quote(str(CASA))}&source=desktop_action"
 CERTEZA = 0.85  # o botão certo dá 0,88 a 1,00; o resto da tela, até 0,74
 
 
