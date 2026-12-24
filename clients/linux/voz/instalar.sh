@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 D=~/.local/share/freefall/voz; U=~/.config/systemd/user; A=~/.local/share/applications; I=~/.local/share/icons/hicolor/scalable/apps
 mkdir -p "$D" "$U" "$A" "$I" ~/.local/bin
 install -m 755 falar ~/.local/bin/falar
-install -m 755 botao.py "$D/"
+install -m 755 botao.py app_claude.py "$D/"
 install -m 644 ligado.svg desligado.svg "$D/"
 rm -f "$D"/voz_claude.py "$D"/botao-falar.png "$D"/botao-encerrar.png # a versão que abria o app do Claude
 install -m 644 freefall-voz.service freefall-pc.service freefall-voz-botao.service "$U/"

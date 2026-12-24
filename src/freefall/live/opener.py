@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import subprocess
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -89,10 +90,30 @@ def find(what: str, apps: dict[str, list[list[str]]]) -> str | None:
     return min(ranked)[2] if ranked else None
 
 
+PLACE = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")
+
+
+def session_place() -> dict[str, str] | None:
+    """Where the user's own session shows its windows and keeps its files. We may
+    have been started from a hidden screen, with a profile of its own."""
+    try:
+        done = subprocess.run(
+            ["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=2, check=True
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    env = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+    place = {k: env[k] for k in PLACE if env.get(k)}
+    return place if place.keys() & {"DISPLAY", "WAYLAND_DISPLAY"} else None
+
+
 def clean_env() -> dict[str, str]:
-    """What an app gets: neither our keys nor the AppImage's libraries."""
+    """What an app gets: neither our keys nor the AppImage's libraries, on the user's own screen."""
     ours = re.compile(r"FREEFALL_|.*(?:_KEY|_TOKEN|_SECRET)$|LD_|PYTHON|APPDIR|APPIMAGE|ARGV0|OWD|SSL_CERT")
-    return {k: v for k, v in os.environ.items() if not ours.match(k)}
+    env = {k: v for k, v in os.environ.items() if not ours.match(k)}
+    if (place := session_place()) is not None:
+        env = {k: v for k, v in env.items() if k not in PLACE} | place
+    return env
 
 
 async def run(*command: str) -> tuple[int, str]:

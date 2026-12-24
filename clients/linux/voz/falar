@@ -3,11 +3,18 @@
 # escondido, a escuta e a voz são deste computador, e o Freefall vê a tela e usa o mouse e o teclado.
 #   falar            liga ou desliga
 #   falar ligar | desligar | estado | log
+#   falar entrar     entra na conta do Claude, uma vez, para usar a voz dele
 # Quem ela é, e o que ela lembra: ~/Freefall (CLAUDE.md e memoria.md)
 set -u
 VOZ=freefall-voz.service
 PC=freefall-pc.service
 V=vm-1798053076283330603
+# Uma cópia do app do Claude só para a voz: perfil e login próprios, separada do app do dia a dia.
+APP="$HOME/.local/share/freefall/claude-app"
+SESSAO="claude://code/new?folder=$(printf %s "$HOME/Freefall" | sed 's|/|%2F|g')&source=desktop_action"
+BOTOES="$HOME/.local/share/freefall/voz/app_claude.py"
+perfil() { mkdir -p -m 700 "$APP"/{config,data,cache}; export XDG_CONFIG_HOME="$APP/config" XDG_DATA_HOME="$APP/data" XDG_CACHE_HOME="$APP/cache"; }
+fechar_app() { pgrep -f -- '^/usr/lib/claude-desktop/claude-desktop.*--freefall-voz' | xargs -r kill 2>/dev/null; }
 aviso() { notify-send -a Freefall -i freefall-voz "$1" "${2:-}" 2>/dev/null || true; echo "$1 ${2:-}"; }
 desde() { journalctl --user -u "$1" --since "@$INICIO" -o cat 2>/dev/null; }
 
@@ -32,9 +39,33 @@ desligar)
 	systemctl --user stop "$PC" # leva a voz junto
 	aviso "Desligado" "Microfone fechado; ninguém usa o mouse nem o teclado."
 	;;
+entrar)
+	systemctl --user is-active -q "$PC" && "$0" desligar
+	aviso "Entre na sua conta do Claude" "Use o e-mail, não o botão do Google. A janela fecha sozinha quando a voz estiver pronta."
+	(perfil; exec claude-desktop --force-renderer-accessibility --freefall-voz >/dev/null 2>&1) &
+	if (perfil; exec /usr/bin/python3 "$BOTOES" entrar "$SESSAO"); then
+		touch "$APP/pronto"
+		aviso "Pronto: a voz agora é a do Claude" "Daqui para a frente fica escondido. Ícone na barra de cima, Conversar."
+	else
+		aviso "O login não terminou" "Tente de novo pelo ícone. Até lá, a voz continua sendo a do computador."
+	fi
+	fechar_app
+	;;
 estado) systemctl --user is-active "$PC" ;;
 log) journalctl --user -u "$VOZ" -u "$PC" -o short -n "${2:-40}" --no-pager ;;
 voz-servico) # usado pelo systemd
+	if [ -e "$APP/pronto" ]; then
+		Xvfb :77 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+		sleep 0.5
+		(
+			perfil
+			export DISPLAY=:77 XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=
+			exec claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$SESSAO" >/dev/null 2>&1
+		) &
+		/usr/bin/python3 "$BOTOES" conversar && exit 0
+		fechar_app
+		aviso "A voz do Claude não abriu" "Vou com a voz do computador."
+	fi
 	export PATH="$HOME/.local/bin:/snap/bin:$PATH"
 	export FREEFALL_AGENT="$HOME/.local/bin/claude-omniforge"
 	export FREEFALL_TALK_HOME="$HOME/Freefall"
@@ -46,7 +77,8 @@ voz-servico) # usado pelo systemd
 	export FREEFALL_TALK_PROMPT="Fale sempre em português do Brasil. A VM isolada do NOCA, sandbox 'claude' (skill noca-cli: noca task view claude, noca task send claude ...), serve para usar terminal, pesquisas longas e qualquer coisa arriscada ou demorada; junte várias ações numa chamada só. Terminal da VM, sem precisar consultar ajuda: noca task send claude --service terminal --method POST --path /command/execute --json '{\"command\":\"...\",\"timeout\":30}'. Ver a tela da VM: noca task view claude. O computador da pessoa, pelas ferramentas do Freefall, é para o que ela quer ver acontecer na tela dela. Se a sessão da VM tiver acabado: noca task session start claude. Se a VM estiver desligada: multipass start $V e depois noca vm services start $V."
 	exec "$HOME/.local/bin/freefall" talk
 	;;
-voz-fim) # usado pelo systemd: "pode desligar", dito em voz alta, desliga o PC também
+voz-fim) # usado pelo systemd: a conversa acabou, e o PC desliga também
+	fechar_app
 	[ "${SERVICE_RESULT:-}" != success ] || systemctl --user stop --no-block "$PC"
 	;;
 pc-servico) # usado pelo systemd
@@ -61,5 +93,5 @@ pc-servico) # usado pelo systemd
 pc-limpar) # usado pelo systemd: o microfone sem eco não fica para trás
 	pactl list short modules 2>/dev/null | awk '/source_name=freefall_mic/ {print $1}' | xargs -r -n1 pactl unload-module
 	;;
-*) sed -n '2,7p' "$0"; exit 1 ;;
+*) sed -n '2,8p' "$0"; exit 1 ;;
 esac

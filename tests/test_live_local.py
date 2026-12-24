@@ -236,3 +236,15 @@ async def test_another_agent_opens_apps_only_while_the_whole_computer_is_shared(
     monkeypatch.setattr(s, "validate_mode", lambda mode: None)
     s.mode = "drive"
     assert await s.call("open", what="Chrome") == {"ok": True} and opened == ["Chrome"]
+
+
+def test_an_app_opens_on_the_users_screen_even_when_we_run_on_a_hidden_one(monkeypatch):
+    from freefall.live import opener
+
+    monkeypatch.setenv("DISPLAY", ":77")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/hidden/config")
+    monkeypatch.setattr(opener, "session_place", lambda: {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"})
+    env = opener.clean_env()
+    assert (env["DISPLAY"], env["WAYLAND_DISPLAY"]) == (":0", "wayland-0") and "XDG_CONFIG_HOME" not in env
+    monkeypatch.setattr(opener, "session_place", lambda: None)
+    assert opener.clean_env()["DISPLAY"] == ":77"
