@@ -143,6 +143,7 @@ class ElevenLabs:
     rate = 22050
 
     def __init__(self, spec: str, transport: httpx.BaseTransport | None = None):
+        self.model = os.environ.get("FREEFALL_ELEVENLABS_MODEL") or "eleven_v4"
         self.path = f"/v1/text-to-speech/{spec.partition(':')[2]}"
         self.http = httpx.Client(
             base_url="https://api.elevenlabs.io",
@@ -156,7 +157,7 @@ class ElevenLabs:
             r = self.http.post(
                 self.path,
                 params={"output_format": f"pcm_{self.rate}"},
-                json={"text": sentence, "model_id": "eleven_v4", "language_code": "pt"},
+                json={"text": sentence, "model_id": self.model, "language_code": "pt"},
             )
         except httpx.HTTPError as exc:
             raise LocalSpeechError(f"ElevenLabs did not answer ({type(exc).__name__}).") from None

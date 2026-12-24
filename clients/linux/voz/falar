@@ -1,79 +1,53 @@
 #!/usr/bin/env bash
-# falar — liga e desliga a conversa com o PC, sem terminal, pelo ícone na barra de cima.
-#   falar            liga se está desligado, desliga se está ligado
-#   falar pc-ligar | pc-desligar   conversa em tempo real, que vê a tela e usa o mouse e o teclado
-#                    com a voz do app do Claude; quem ela é está em ~/Freefall (CLAUDE.md e memoria.md)
-#   falar chave      opcional: troca a voz do Claude por um modelo ao vivo pago (Gemini ou OpenAI)
-#   falar ligar | desligar | estado | log   a voz antiga (claude-omniforge e a VM do NOCA; "computador, ...")
+# Conversa com o PC pelo ícone na barra de cima. Nenhuma janela abre: o Claude Code roda
+# escondido, a escuta e a voz são deste computador, e o Freefall vê a tela e usa o mouse e o teclado.
+#   falar            liga ou desliga
+#   falar ligar | desligar | estado | log
+# Quem ela é, e o que ela lembra: ~/Freefall (CLAUDE.md e memoria.md)
 set -u
-S=freefall-voz.service
-V=vm-1798053076283330603
+VOZ=freefall-voz.service
 PC=freefall-pc.service
-CHAVE=~/.config/freefall/voz.key
-VOZ_CLAUDE=~/.local/share/freefall/voz/voz_claude.py
+V=vm-1798053076283330603
 aviso() { notify-send -a Freefall -i freefall-voz "$1" "${2:-}" 2>/dev/null || true; echo "$1 ${2:-}"; }
-desde() { journalctl --user -u "${1:-$S}" --since "@$INICIO" -o cat 2>/dev/null; }
+desde() { journalctl --user -u "$1" --since "@$INICIO" -o cat 2>/dev/null; }
 
 case "${1:-alternar}" in
-alternar) if systemctl --user is-active -q "$PC"; then exec "$0" pc-desligar; else exec "$0" pc-ligar; fi ;;
+alternar) if systemctl --user is-active -q "$PC"; then exec "$0" desligar; else exec "$0" ligar; fi ;;
 ligar)
-	systemctl --user is-active -q "$S" && { aviso "Freefall já está ligado" "Diga: computador, …"; exit 0; }
 	INICIO=$(date +%s)
-	systemctl --user reset-failed "$S" 2>/dev/null
-	systemctl --user start "$S"
-	for _ in $(seq 60); do
-		desde | grep -q '^listening' && { aviso "Freefall ligado" "Diga: computador, …"; exit 0; }
-		systemctl --user is-active -q "$S" || break
+	systemctl --user reset-failed "$PC" "$VOZ" 2>/dev/null
+	systemctl --user start "$VOZ" # traz o PC junto
+	# Na primeira vez o GNOME pergunta qual tela compartilhar: até 3 minutos.
+	for _ in $(seq 360); do
+		desde "$VOZ" | grep -q '^listening' && desde "$PC" | grep -q '^serving' && exit 0 # ela mesma cumprimenta
+		systemctl --user is-active -q "$PC" || break
+		systemctl --user is-failed -q "$VOZ" && break
 		sleep 0.5
 	done
-	aviso "Freefall não ligou" "$(desde | grep -i 'error' | tail -n 1)"
+	systemctl --user stop "$PC"
+	aviso "Não ligou" "$( (desde "$VOZ"; desde "$PC") | grep -i '^error' | tail -n 1)"
 	exit 1
 	;;
-desligar) systemctl --user stop "$S"; aviso "Freefall desligado" "O microfone foi fechado." ;;
-estado) systemctl --user is-active "$S" ;;
-log) journalctl --user -u "$S" -o short -n "${2:-40}" --no-pager ;;
-servico) # usado pelo systemd
+desligar)
+	systemctl --user stop "$PC" # leva a voz junto
+	aviso "Desligado" "Microfone fechado; ninguém usa o mouse nem o teclado."
+	;;
+estado) systemctl --user is-active "$PC" ;;
+log) journalctl --user -u "$VOZ" -u "$PC" -o short -n "${2:-40}" --no-pager ;;
+voz-servico) # usado pelo systemd
 	export PATH="$HOME/.local/bin:/snap/bin:$PATH"
 	export FREEFALL_AGENT="$HOME/.local/bin/claude-omniforge"
-	# Voz Randel (ElevenLabs; o texto das respostas vai para lá). Voz local: FREEFALL_VOICE=piper:pt-br-cadu
-	export FREEFALL_VOICE="${FREEFALL_VOICE:-elevenlabs:jkiD8IhCU1i2V7VvmNwi}"
-	export FREEFALL_ELEVENLABS_KEY_FILE="${FREEFALL_ELEVENLABS_KEY_FILE:-$HOME/.config/jarvis-voice/elevenlabs.key}"
+	export FREEFALL_TALK_HOME="$HOME/Freefall"
+	export FREEFALL_WAKE_WORD="" # conversa aberta: não precisa chamar pelo nome
+	# Voz deste computador, sem custo. Outras: piper:pt-br-faber, piper:pt-br-jeff
+	export FREEFALL_VOICE="${FREEFALL_VOICE:-piper:pt-br-cadu}"
 	# Só estes comandos rodam sem perguntar; qualquer outro abre Permitir/Negar na tela.
 	export FREEFALL_TALK_COMMANDS="noca task view;noca task send;noca task session status;noca task session start claude;noca sandbox tools;noca vm list;noca vm services start $V;multipass start $V"
-	export FREEFALL_TALK_PROMPT="Fale sempre em português do Brasil. Há dois lugares para agir, e eles se completam. A VM isolada do NOCA, sandbox 'claude' (skill noca-cli: noca task view claude, noca task send claude ...), é o padrão para pesquisar na web, usar terminal, mexer em arquivos e qualquer coisa arriscada ou demorada; junte várias ações numa chamada só. Terminal da VM, sem precisar consultar ajuda: noca task send claude --service terminal --method POST --path /command/execute --json '{\"command\":\"...\",\"timeout\":30}'. Ver a tela da VM: noca task view claude. O computador da pessoa, pelo freefall share, é para quando ela falar de um aplicativo ou janela dela. Se a sessão da VM tiver acabado: noca task session start claude. Se a VM estiver desligada: multipass start $V e depois noca vm services start $V."
+	export FREEFALL_TALK_PROMPT="Fale sempre em português do Brasil. A VM isolada do NOCA, sandbox 'claude' (skill noca-cli: noca task view claude, noca task send claude ...), serve para usar terminal, pesquisas longas e qualquer coisa arriscada ou demorada; junte várias ações numa chamada só. Terminal da VM, sem precisar consultar ajuda: noca task send claude --service terminal --method POST --path /command/execute --json '{\"command\":\"...\",\"timeout\":30}'. Ver a tela da VM: noca task view claude. O computador da pessoa, pelas ferramentas do Freefall, é para o que ela quer ver acontecer na tela dela. Se a sessão da VM tiver acabado: noca task session start claude. Se a VM estiver desligada: multipass start $V e depois noca vm services start $V."
 	exec "$HOME/.local/bin/freefall" talk
 	;;
-chave)
-	valor=$(zenity --entry --hide-text --title="Freefall" --width=520 --text="Cole a chave de API da voz em tempo real (Gemini ou OpenAI).\nEla fica só neste computador. O uso é cobrado na conta da chave." 2>/dev/null | tr -d '[:space:]')
-	[ -n "$valor" ] || { aviso "Chave da voz" "Nada mudou."; exit 1; }
-	mkdir -p "$(dirname "$CHAVE")" && (umask 077 && printf %s "$valor" >"$CHAVE.nova") && mv "$CHAVE.nova" "$CHAVE"
-	aviso "Chave da voz guardada" "Agora é só clicar em Conversar."
-	;;
-pc-ligar)
-	systemctl --user is-active -q "$S" && "$0" desligar # um microfone só
-	INICIO=$(date +%s)
-	systemctl --user reset-failed "$PC" 2>/dev/null
-	systemctl --user start "$PC"
-	# Espera as janelas de autorização: a do Freefall e, na primeira vez, as do GNOME.
-	for _ in $(seq 360); do
-		if [ -s "$CHAVE" ]; then
-			desde "$PC" | grep -q '^live: listening' && { aviso "Pode falar" "Para parar: o ícone ou Super+Esc."; exit 0; }
-			desde "$PC" | grep -q '^live: off' && break
-		elif desde "$PC" | grep -q '^serving'; then
-			exec /usr/bin/python3 "$VOZ_CLAUDE" ligar
-		fi
-		systemctl --user is-active -q "$PC" || break
-		sleep 0.5
-	done
-	systemctl --user stop "$PC"
-	aviso "Não ligou" "$(desde "$PC" | grep -iE '^(error|live: off)' | tail -n 1)"
-	exit 1
-	;;
-pc-desligar)
-	# Encerrar a chamada precisa do mouse. Tem 8 segundos; depois o PC é bloqueado de qualquer jeito.
-	systemctl --user is-active -q "$PC" && [ ! -s "$CHAVE" ] && timeout 8 /usr/bin/python3 "$VOZ_CLAUDE" desligar
-	systemctl --user stop "$PC"
-	aviso "Desligado" "Microfone fechado; ninguém usa o mouse nem o teclado."
+voz-fim) # usado pelo systemd: "pode desligar", dito em voz alta, desliga o PC também
+	[ "${SERVICE_RESULT:-}" != success ] || systemctl --user stop --no-block "$PC"
 	;;
 pc-servico) # usado pelo systemd
 	# Um compartilhamento antigo segura a porta, e só quem abre o cérebro pode pedir o PC inteiro.
@@ -82,23 +56,10 @@ pc-servico) # usado pelo systemd
 	# Ligar pelo ícone já é a autorização, e o comum não pergunta nada. Senha, assinatura, pagamento
 	# e o que o próprio agente diz que apaga ou envia perguntam sempre.
 	export FREEFALL_DRIVE_ASK=off FREEFALL_CONFIRMATIONS=false PYTHONUNBUFFERED=1
-	if [ -s "$CHAVE" ]; then
-		export FREEFALL_LIVE_LOCAL=1
-		case "$(head -c 3 "$CHAVE")" in
-		sk-)
-			export OPENAI_API_KEY="$(<"$CHAVE")" FREEFALL_LIVE_PROVIDER=openai-realtime:gpt-realtime-2.1 FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-cedar}"
-			export FREEFALL_GROUNDER=openai:gpt-6-luna FREEFALL_PROVIDER=openai:gpt-6-luna
-			;;
-		*)
-			export GEMINI_API_KEY="$(<"$CHAVE")" FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-Charon}"
-			export FREEFALL_PROVIDER=gemini:gemini-3.1-flash-lite
-			;;
-		esac
-	fi
 	exec "$HOME/.local/bin/freefall" --serve --mode drive --seconds 14400
 	;;
 pc-limpar) # usado pelo systemd: o microfone sem eco não fica para trás
 	pactl list short modules 2>/dev/null | awk '/source_name=freefall_mic/ {print $1}' | xargs -r -n1 pactl unload-module
 	;;
-*) sed -n '2,7p' "$0"; exit 2 ;;
+*) sed -n '2,7p' "$0"; exit 1 ;;
 esac

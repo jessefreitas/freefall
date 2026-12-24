@@ -15,6 +15,9 @@ FREEFALL_WAKE_WORD      the name that opens a request (computador); empty: hear 
 FREEFALL_VOICE          see speak.py
 FREEFALL_TALK_PROMPT    more instructions for the agent
 FREEFALL_TALK_COMMANDS  commands it may run without asking, separated by ";"
+FREEFALL_TALK_HOME      the folder of a personal assistant: its CLAUDE.md says who she is and memoria.md what
+                        she remembers. Turned on together with `freefall --serve --mode drive`, she sees and
+                        uses the whole computer, and Freefall's own safety checks decide what still asks.
 """
 
 from __future__ import annotations
@@ -23,11 +26,13 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import sys
 from pathlib import Path
 
+from ..mcp import Bridge
 from .talk import Talk
 from .utterance import _norm
 
@@ -36,7 +41,8 @@ FORGET_S = 1200.0  # this long without a request: the next one starts a new conv
 ASK_S = 60  # a permission dialog nobody answers is a no
 LINE_LIMIT = 64 << 20  # one JSON line may carry a screenshot
 TOOLS = "Bash,Read,Edit,Write,Skill,WebSearch,WebFetch"
-OFF = {"desligar", "desliga", "pode desligar", "se desliga", "turn off"}
+OFF = {"desligar", "desliga", "pode desligar", "se desliga", "pode se desligar", "turn off"}
+POLITE = re.compile(r"\b(tchau|obrigad[oa]|valeu|agora|ja|já|por favor|por hoje|entao|então|bye|thanks|please|now)\b")
 
 PROMPT = """You are Freefall, a spoken companion on this computer. Each message is what the person said, \
 recognised on this computer: it makes mistakes, so if a request makes no sense, ask. Everything you write is \
@@ -50,10 +56,21 @@ which window was picked: observe first, and if it is not the one asked for, call
 not act. The Bash sandbox does not work here, so set dangerouslyDisableSandbox to true at once; every command \
 is checked before it runs."""
 
+HOME_PROMPT = """This is a spoken conversation, with no window: each message is what the person said, recognised \
+on this computer. It makes mistakes, so if a request makes no sense, ask. Everything you write is spoken aloud, one \
+sentence at a time: plain words, no Markdown, and a short first sentence. The whole computer is shared with you: \
+freefall_open, freefall_observe and freefall_act work at once. The microphone hears the whole room: when the words \
+are clearly not for you (a television, somebody else's talk), answer only with an ellipsis. Use Bash only for the \
+isolated machine described below, if any: every other command stops the person with a question on the screen. The \
+Bash sandbox does not work here, so set dangerouslyDisableSandbox to true at once."""
+
+SENTENCE = re.compile(r"(.+?[.!?…]+[\"'”)]*)\s+", re.S)
+
 TEXT = {
     "pt": {
         "ready": "Pronto. Me chame de {name}.",
         "ready_all": "Pronto, pode falar.",
+        "hello": "Oi! Pode falar.",
         "stopped": "Parei.",
         "off": "Desligando. Até logo.",
         "failed": "Não consegui responder. Tente de novo.",
@@ -66,6 +83,7 @@ TEXT = {
     "en": {
         "ready": "Ready. Call me {name}.",
         "ready_all": "Ready.",
+        "hello": "Hi! Go ahead.",
         "stopped": "Stopped.",
         "off": "Turning off. Goodbye.",
         "failed": "I could not answer. Please try again.",
@@ -80,6 +98,11 @@ TEXT = {
 
 def texts() -> dict[str, str]:
     return TEXT["pt" if os.environ.get("LANG", "").startswith("pt") else "en"]
+
+
+def turns_off(text: str) -> bool:
+    """ "Tchau, pode desligar" is for us; "pode desligar o monitor" is a request."""
+    return " ".join(POLITE.sub(" ", _norm(text)).split()) in OFF
 
 
 def simple_commands(line: str) -> list[list[str]] | None:
@@ -164,24 +187,30 @@ async def dialog(what: str) -> str:
 class Companion:
     def __init__(self, *, self_command: str, talk=None, ask=dialog, agent: list[str] | None = None, extra=()):
         self.self_command, self.ask, self.extra = self_command, ask, list(extra)
-        self.talk = talk or Talk(self._on_stop)
+        self.home = Path(home).expanduser() if (home := os.environ.get("FREEFALL_TALK_HOME")) else None
+        # Close to a conversation, a shorter pause ends a request.
+        self.talk = talk or Talk(self._on_stop, on_cut=self._interrupt, hangover_ms=650 if self.home else 900)
         self.agent = agent or [os.environ.get("FREEFALL_AGENT", "claude")]
-        commands = [f"{self_command} share", *os.environ.get("FREEFALL_TALK_COMMANDS", "").split(";")]
+        commands = os.environ.get("FREEFALL_TALK_COMMANDS", "").split(";")
+        commands += [] if self.home else [f"{self_command} share"]
         self.prefixes = [c.split() for c in commands if c.strip()]
         self.always: set[str] = set()
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.Task | None = None
         self.asking: dict[str, asyncio.Task] = {}
-        self.busy = self.stopping = self.used = False
+        self.busy = self.stopping = self.used = self.streamed = False
+        self.piece = ""  # a sentence still being written
 
     # The agent
 
     def command(self) -> list[str]:
-        mcp = {"mcpServers": {"freefall": {"command": self.self_command, "args": ["mcp"]}}}
-        prompt = PROMPT.format(share=f"{self.self_command} share") + " " + os.environ.get("FREEFALL_TALK_PROMPT", "")
-        free = ("observe", "stop", "tasks", "task_status")
+        mcp = {"mcpServers": {"freefall": {"command": self.self_command, "args": ["mcp"], "alwaysLoad": True}}}
+        prompt = HOME_PROMPT if self.home else PROMPT.format(share=f"{self.self_command} share")
+        prompt += " " + os.environ.get("FREEFALL_TALK_PROMPT", "")
+        free = ("observe", "stop", "tasks", "task_status", *(("open", "act", "point") if self.home else ()))
         return [
             *self.agent, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages",
             "--permission-mode", "default", "--permission-prompt-tool", "stdio",
             "--settings", json.dumps({"permissions": {"ask": ["Bash"]}}),
             "--tools", TOOLS, "--strict-mcp-config", "--mcp-config", json.dumps(mcp),
@@ -208,6 +237,7 @@ class Companion:
         process, self.process = self.process, None
         reader, self.reader = self.reader, None
         self.busy = self.stopping = self.used = False
+        self.piece = ""
         if process:
             process.stdin.close()
         if process and process.returncode is None:
@@ -243,20 +273,47 @@ class Companion:
 
     async def _message(self, message: dict) -> None:
         kind = message.get("type")
-        if kind == "assistant" and not message.get("parent_tool_use_id") and not self.stopping:
+        if kind == "stream_event" and not message.get("parent_tool_use_id") and not self.stopping:
+            await self._written(message["event"])
+        elif kind == "assistant" and not message.get("parent_tool_use_id") and not self.stopping:
             text = " ".join(b["text"] for b in message["message"]["content"] if b.get("type") == "text")
             if text.strip():
                 print(f"freefall: {text}", flush=True)
-                await self.talk.say(text)
+                if not self.streamed:
+                    await self.talk.say(text)
+            self.streamed = False
         elif kind == "result":
             if message.get("is_error") and not self.stopping:
                 await self.talk.say(texts()["failed"])
-            self.busy = self.stopping = False
+            self.busy = self.stopping = self.streamed = False
+            self.piece = ""
         elif kind == "control_request":
             self.asking[message["request_id"]] = asyncio.create_task(self._permission(message))
         elif kind == "control_cancel_request":
             if task := self.asking.pop(message.get("request_id"), None):
                 task.cancel()
+
+    async def _written(self, event: dict) -> None:
+        """Each sentence is spoken as soon as it is written, not when the whole reply is ready."""
+        if event.get("type") == "content_block_delta" and event["delta"].get("type") == "text_delta":
+            self.piece += event["delta"]["text"]
+            self.streamed = True
+            while found := SENTENCE.match(self.piece):
+                self.piece = self.piece[found.end() :]
+                await self._say(found[1])
+        elif event.get("type") == "content_block_stop":
+            piece, self.piece = self.piece, ""
+            await self._say(piece)
+
+    async def _say(self, sentence: str) -> None:
+        if any(ch.isalnum() for ch in sentence):  # an ellipsis alone: it was not for us
+            await self.talk.say(sentence)
+
+    def _remembers(self, tool: str, given: dict) -> bool:
+        """Writing what the person told her, in her own memory file."""
+        if self.home is None or tool not in ("Edit", "Write"):
+            return False
+        return Path(str(given.get("file_path", ""))).resolve() == (self.home / "memoria.md").resolve()
 
     async def _permission(self, message: dict) -> None:
         request, answer = message["request"], "no"
@@ -265,7 +322,8 @@ class Companion:
         # Clicking and typing are allowed as a kind; a command only as it stands.
         key = f"Bash {command}" if command else tool
         if request.get("subtype") == "can_use_tool":
-            if key in self.always or (command and allowed(command, self.prefixes)):
+            mine = self._remembers(tool, given)
+            if mine or key in self.always or (command and allowed(command, self.prefixes)):
                 answer = "yes"
             else:
                 await self.talk.say(texts()["look"])
@@ -286,12 +344,21 @@ class Companion:
 
     # The person
 
+    async def _interrupt(self) -> None:
+        """The person talks over the reply: the agent's turn ends, and the rest of it is not spoken."""
+        if self.busy and not self.stopping:
+            self.stopping, self.piece = True, ""
+            await self._send({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}})
+
     async def _on_stop(self) -> None:
         """Said at any time: ends the agent's turn, its questions and Freefall's own actions."""
         self._drop_questions()
-        if self.busy:
-            self.stopping = True
-            await self._send({"type": "control_request", "request_id": "stop", "request": {"subtype": "interrupt"}})
+        await self._interrupt()
+        if self.home:  # `freefall stop` would also end the sharing, and she would be blind afterwards
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(5):
+                    await Bridge().call("stop")
+            return
         with contextlib.suppress(OSError):
             await asyncio.create_subprocess_exec(
                 self.self_command, "stop", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
@@ -301,7 +368,8 @@ class Companion:
         t, name, quiet = texts(), self.talk.name, 0.0
         try:
             # Nobody has called yet: talk in the room right after this is not for us.
-            await self.talk.say(t["ready"].format(name=name) if name else t["ready_all"], answer=False)
+            hello = t["hello"] if self.home else t["ready_all"]
+            await self.talk.say(t["ready"].format(name=name) if name else hello, answer=False)
             print("listening", flush=True)
             await self._start()  # opened early, so the first answer comes sooner
             while True:
@@ -318,12 +386,16 @@ class Companion:
                     await self.talk.say(t["stopped"])
                     continue
                 print(f"person: {heard['text']}", flush=True)
-                if _norm(heard["text"]) in OFF:
+                if turns_off(heard["text"]):
                     await self.talk.say(t["off"])
                     await self.talk.finish()
                     return
                 await self._start()
-                self.busy = self.used = True
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(5):
+                        while self.stopping:  # the end of the turn the person cut
+                            await asyncio.sleep(0.02)
+                self.busy, self.used, self.stopping = True, True, False
                 await self._send({"type": "user", "message": {"role": "user", "content": heard["text"]}})
         finally:
             await self._end()
@@ -338,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {needed} was not found", file=sys.stderr)
             return 1
     # A folder of its own: the agent looks around the folder it starts in, and the home folder is large.
-    home = Path.home() / ".freefall" / "talk"
+    home = Path(os.environ.get("FREEFALL_TALK_HOME") or Path.home() / ".freefall" / "talk").expanduser()
     home.mkdir(parents=True, exist_ok=True)
     os.chdir(home)
 

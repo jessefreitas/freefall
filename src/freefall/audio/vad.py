@@ -116,6 +116,10 @@ class EnergyVAD:
         """The open utterance so far (pre-roll included), or b"" between utterances."""
         return bytes(self._buf) if self._active else b""
 
+    def silent_s(self) -> float:
+        """Silence since the last sound of the open utterance, in seconds."""
+        return self._silent_samples / self.rate if self._active else 0.0
+
     def voiced_s(self) -> float:
         """Length of the open utterance without the silence it ends in, in seconds."""
         return max(0.0, len(self._buf) / 2 - self._silent_samples) / self.rate if self._active else 0.0

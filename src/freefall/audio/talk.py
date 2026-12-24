@@ -22,6 +22,7 @@ from .utterance import _norm, clean_transcript, heard_speech, is_stop
 from .vad import EnergyVAD
 
 HANGOVER_MS = 900  # one whole request, so allow a pause to think
+EARLY_S = 0.3  # this much silence is worth a transcription: most of the time the request ended there
 MAX_UTTERANCE_S = 60.0
 FOLLOW_UP_S = 12.0  # after a reply, no name is needed for this long
 BARGE_IN_S = 0.7  # speech over a reply this long is worth a look
@@ -51,20 +52,23 @@ class Talk:
         self,
         on_stop: Callable[[], Awaitable[object]],
         *,
+        on_cut: Callable[[], Awaitable[object]] | None = None,
         name: str | None = None,
+        hangover_ms: int = HANGOVER_MS,
         devices=None,
         stt=None,
         synthesize=speak.synthesize,
         clock: Callable[[], float] = time.monotonic,
     ):
-        self.on_stop = on_stop
+        self.on_stop, self.on_cut, self.hangover_ms = on_stop, on_cut, hangover_ms
         self.name = os.environ.get("FREEFALL_WAKE_WORD", "") if name is None else name
         self.devices, self.stt, self.synthesize, self.clock = devices, stt, synthesize, clock
         self.heard: asyncio.Queue[dict] = asyncio.Queue()
-        self.replies: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
+        self.replies: asyncio.Queue[tuple] = asyncio.Queue()
+        self.making = asyncio.Semaphore(2)  # sentences made at a time, ahead of the one heard
         self.speaking = False
         self.interrupted = False
-        self.reply = ""  # the last one spoken
+        self.reply = ""  # what was spoken last, for telling an echo
         self.answering = True  # whether it answers somebody
         self.open_until = 0.0  # the follow-up window
         self.wanted_at = 0.0  # when the agent last asked to listen
@@ -115,7 +119,12 @@ class Talk:
         if speak.speakable(text):
             await self.start()
             self.interrupted = False
-            self.replies.put_nowait((text, answer))
+            parts = self.synthesize(text)
+            self.replies.put_nowait((text, answer, parts, asyncio.create_task(self._make(parts))))
+
+    async def _make(self, parts):
+        async with self.making:
+            return await asyncio.to_thread(next, parts, None)
 
     async def listen(self, wait_s: float) -> dict:
         """The next thing said to us. Waiting starts when the reply was heard."""
@@ -149,21 +158,21 @@ class Talk:
         cut = self.speaking or not self.replies.empty()
         self.interrupted = True
         while not self.replies.empty():
-            self.replies.get_nowait()
+            self.replies.get_nowait()[3].cancel()
         self.devices.hush()
         return cut
 
     async def _speak(self) -> None:
         while True:
-            text, answer = await self.replies.get()
-            self.speaking, self.interrupted, self.reply, self.answering = True, False, text, answer
+            text, answer, parts, first = await self.replies.get()
+            # A reply comes in sentences: the echo of the one before may still be in the room.
+            self.reply = f"{self.reply} {text}"[-300:] if self.answering and answer else text
+            self.speaking, self.interrupted, self.answering = True, False, answer
             try:
-                parts = self.synthesize(text)
-                while not self.interrupted:
-                    part = await asyncio.to_thread(next, parts, None)
-                    if part is None or self.interrupted:
-                        break
+                part = await first
+                while part is not None and not self.interrupted:
                     await self.devices.play(*part)
+                    part = await self._make(parts)
             except Exception as exc:  # a reply that cannot be spoken must not end the conversation
                 print(f"spoken reply failed: {type(exc).__name__}", file=sys.stderr, flush=True)
             finally:
@@ -172,7 +181,7 @@ class Talk:
                     self.open_until = self.clock() + FOLLOW_UP_S
 
     async def _hear(self) -> None:
-        vad, cut, over_reply, follow_up, next_look = None, False, False, False, 0.0
+        vad, cut, over_reply, follow_up, next_look, early = None, False, False, False, 0.0, None
         async with contextlib.aclosing(self.devices.microphone()) as source:
             async for pcm, rate in source:
                 if not self.waiting and self.clock() - self.wanted_at > IDLE_S:
@@ -181,13 +190,18 @@ class Talk:
                     vad = None  # without echo cancelling we would hear ourselves
                     continue
                 if vad is None:
-                    vad = EnergyVAD(rate=rate, hangover_ms=HANGOVER_MS, max_utterance_s=MAX_UTTERANCE_S)
+                    vad = EnergyVAD(rate=rate, hangover_ms=self.hangover_ms, max_utterance_s=MAX_UTTERANCE_S)
                 for event in vad.feed(pcm, emit_speech=False):
                     if event.kind == "start":
-                        cut, over_reply, next_look = False, self.speaking, BARGE_IN_S
+                        cut, over_reply, next_look, early, spoken = False, self.speaking, BARGE_IN_S, None, 0.0
                         follow_up = self.clock() < self.open_until or (self.speaking and self.answering)
                     elif heard_speech(event.pcm, rate):
-                        await self._understood(event.pcm, rate, cut, over_reply, follow_up)
+                        said = early[1] if early and early[0] == spoken else self.stt.transcribe(event.pcm, rate)
+                        early = None
+                        await self._understood(said, cut, over_reply, follow_up)
+                spoken = vad.voiced_s()
+                if vad.silent_s() >= EARLY_S and not (early and early[0] == spoken):
+                    early = (spoken, asyncio.create_task(self.stt.transcribe(vad.utterance(), rate)))
                 # The echo canceller lets some of a reply through, mostly at its
                 # start, so the words decide whether somebody is talking over it.
                 if self.speaking and not cut and vad.voiced_s() >= next_look > 0:
@@ -195,9 +209,11 @@ class Talk:
                     text = clean_transcript(await self.stt.transcribe(vad.utterance(), rate))
                     if not is_echo(text, self.reply):
                         cut = self._hush()
+                        if self.on_cut:
+                            await self.on_cut()
 
-    async def _understood(self, pcm: bytes, rate: int, cut: bool, over_reply: bool, follow_up: bool) -> None:
-        text = clean_transcript(await self.stt.transcribe(pcm, rate))
+    async def _understood(self, said: Awaitable[str], cut: bool, over_reply: bool, follow_up: bool) -> None:
+        text = clean_transcript(await said)
         if not text or (over_reply and not cut and is_echo(text, self.reply)):
             return
         named = addressed(text, self.name)

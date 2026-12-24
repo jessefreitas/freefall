@@ -20,7 +20,7 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 UNIDADES = {
     "freefall-pc.service": (
         "Ligado: ouvindo e usando o PC", "Desligado",
-        "Conversar", "Desligar", ("pc-ligar", "pc-desligar"),
+        "Conversar", "Desligar", ("ligar", "desligar"),
     ),
 }  # fmt: skip
 AQUI = Path(__file__).resolve().parent

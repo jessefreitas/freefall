@@ -216,3 +216,92 @@ def test_allowed(line):
 )
 def test_not_allowed(line):
     assert not allowed(line, OURS)
+
+
+# Writes its reply in pieces, as `--include-partial-messages` does, and never ends a "long" one by itself.
+WRITER = """
+import json, sys
+def out(**m): print(json.dumps(m), flush=True)
+def writes(*pieces):
+    for p in pieces: out(type="stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": p}})
+def ends(text, **result):
+    out(type="stream_event", event={"type": "content_block_stop"})
+    out(type="assistant", message={"content": [{"type": "text", "text": text}]}); out(type="result", **result)
+for line in sys.stdin:
+    m = json.loads(line)
+    if m["type"] == "user":
+        text = m["message"]["content"]
+        if text == "long":
+            writes("Once upon a time. ", "There was")
+        elif text == "television":
+            writes("…"); ends("…", is_error=False)
+        else:
+            writes("Hi, ", "there! How a", "re you?"); ends("Hi, there! How are you?", is_error=False)
+    elif m["type"] == "control_request":
+        writes(" a sea. The end. "); ends("", is_error=True)
+"""
+
+
+def writer(body, monkeypatch):
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+
+    async def run():
+        talk = Talk()
+        c = Companion(self_command="true", talk=talk, agent=[sys.executable, "-c", WRITER])
+        task = asyncio.create_task(c.run())
+        await talk.next()
+        try:
+            await body(c, talk)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_each_sentence_is_spoken_as_it_is_written_and_only_once(monkeypatch):
+    async def body(c, talk):
+        talk.hears("hello")
+        assert [await talk.next(), await talk.next()] == ["Hi, there!", "How are you?"]
+        talk.hears("television")  # an ellipsis: not for us, nothing is said
+        talk.hears("again")
+        assert await talk.next() == "Hi, there!"
+
+    writer(body, monkeypatch)
+
+
+def test_the_rest_of_a_reply_the_person_cut_is_not_spoken(monkeypatch):
+    async def body(c, talk):
+        talk.hears("long")
+        assert await talk.next() == "Once upon a time."
+        await c._interrupt()
+        talk.hears("hello")
+        assert await talk.next() == "Hi, there!"
+
+    writer(body, monkeypatch)
+
+
+def test_the_assistant_writes_her_memory_without_asking_and_nothing_else(monkeypatch, tmp_path):
+    monkeypatch.setenv("FREEFALL_TALK_HOME", str(tmp_path))
+    c = Companion(self_command="freefall", talk=Talk())
+    assert c._remembers("Edit", {"file_path": str(tmp_path / "memoria.md")})
+    assert not c._remembers("Edit", {"file_path": str(tmp_path / "CLAUDE.md")})
+    assert not c._remembers("Write", {"file_path": str(tmp_path / "memoria.md" / ".." / ".." / "x")})
+    assert not c._remembers("Bash", {"file_path": str(tmp_path / "memoria.md")})
+    allowed_tools = c.command()[c.command().index("--allowedTools") + 1]
+    assert "freefall_open" in allowed_tools and "Bash" not in allowed_tools and "set_mode" not in allowed_tools
+
+
+@pytest.mark.parametrize(
+    "text, off",
+    [
+        ("Tchau, pode desligar.", True),
+        ("Pode se desligar agora, por favor.", True),
+        ("Desligar", True),
+        ("Pode desligar o monitor", False),
+        ("Tchau", False),
+        ("Obrigado", False),
+    ],
+)
+def test_turning_off_by_voice(text, off):
+    assert companion.turns_off(text) is off
