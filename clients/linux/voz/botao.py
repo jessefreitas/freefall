@@ -52,7 +52,7 @@ class Botao:
             )  # fmt: skip
         jeito = Gtk.MenuItem(label="Personalidade e memória…")
         jeito.connect("activate", lambda _: subprocess.Popen(["xdg-open", os.path.expanduser("~/Freefall")]))
-        voz = Gtk.MenuItem(label="Entrar na conta da voz do Claude…")
+        voz = Gtk.MenuItem(label="Preparar a voz do Claude…")
         voz.connect("activate", lambda _: subprocess.Popen([FALAR, "entrar"], start_new_session=True))
         menu.append(Gtk.SeparatorMenuItem())
         menu.append(voz)

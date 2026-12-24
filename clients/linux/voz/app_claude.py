@@ -5,7 +5,7 @@
 vez) e uma tela virtual. Os botões são achados pelo nome, na árvore de
 acessibilidade, então tema, tamanho e posição não importam.
 
-  app_claude.py entrar      espera a pessoa entrar na conta dela; quem digita é ela
+  app_claude.py entrar      a primeira vez, à vista: login, confiança e permissões são da pessoa
   app_claude.py conversar   aperta o botão da voz, confere que a chamada começou e fica até ela acabar
   app_claude.py encerrar    encerra a chamada
   app_claude.py botoes      lista o que há na tela (diagnóstico)
@@ -24,6 +24,7 @@ MARCA = "--freefall-voz"
 FALAR = ("Falar com o Claude", "Talk to Claude")
 ENCERRAR = ("Encerrar chamada", "End call")
 ENTRAR = ("Continuar com", "Continue with", "Começar", "Get started")
+CONFIAR = ("Confiar no espaço de trabalho", "Trust workspace", "Trust this workspace")
 PERMITIR = ("Permitir", "Allow")
 PAPEIS = ("button", "push button", "toggle button", "link", "entry")
 
@@ -108,22 +109,34 @@ def acompanhar():
         pergunta = achar(PERMITIR) is not None
         if pergunta and not avisado:
             print("error: o app pediu uma permissão", file=sys.stderr, flush=True)
-            aviso("A assistente parou para pedir permissão", "O pedido ficou na tela escondida. Peça de outro jeito.")
+            aviso("A assistente parou para pedir permissão", "Para responder: ícone, Preparar a voz do Claude.")
         avisado = pergunta
 
 
 def entrar(sessao):
-    """Espera o login, que é da pessoa, e abre a pasta da assistente para ela ver a voz pronta."""
-    fim, fora, pedido = time.monotonic() + 900, 0, False
+    """A primeira vez, à vista: login, confiança na pasta e permissões são respostas da pessoa.
+
+    Só vale como pronto depois de uma conversa que começou e foi encerrada por ela.
+    """
+    fim, prontos, fora, pedido = time.monotonic() + 900, 0, 0, False
     time.sleep(4)
     while time.monotonic() < fim and aberto():
-        if achar(FALAR):
-            return 0
+        time.sleep(1)
+        prontos = prontos + 1 if achar(FALAR) and not achar(CONFIAR) else 0
         fora = 0 if achar(ENTRAR) or len(botoes()) < 9 else fora + 1
-        if fora == 4 and not pedido:
+        if fora == 4 and not pedido and not achar(FALAR):  # acabou de entrar: agora a pasta da assistente
             subprocess.Popen(["claude-desktop", MARCA, sessao], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             pedido = True
-        time.sleep(1)
+        if prontos == 3:
+            subprocess.run(["systemctl", "--user", "start", "freefall-pc.service"], check=False)
+            if not apertar(FALAR, ENCERRAR, 30):
+                return 1
+            aviso("Fale com ela", "Peça para abrir a calculadora e responda às permissões. Depois, Encerrar chamada.")
+            faltas = 0
+            while faltas < 3:
+                time.sleep(1)
+                faltas = 0 if achar(ENCERRAR) else faltas + 1
+            return 0
     return 1
 
 
@@ -137,12 +150,15 @@ def main(pedido, *resto):
         return entrar(*resto)
     if pedido == "encerrar":
         return 0 if apertar(ENCERRAR, FALAR, 4) else 1
-    achado = esperar((*FALAR, *ENTRAR), 60)
+    achado = esperar((*FALAR, *ENTRAR, *CONFIAR), 60)
     if achado is None:
         print("error: o app do Claude não abriu", file=sys.stderr)
         return 1
     if any((achado.get_name() or "").startswith(n) for n in ENTRAR):
         print("error: falta entrar na conta do Claude (falar entrar)", file=sys.stderr)
+        return 3
+    if esperar(CONFIAR, 2):
+        print("error: falta dizer se a pasta da assistente é de confiança (falar entrar)", file=sys.stderr)
         return 3
     if not apertar(FALAR, ENCERRAR, 30):
         print("error: o botão da voz não respondeu", file=sys.stderr)
