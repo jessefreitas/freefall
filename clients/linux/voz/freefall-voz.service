@@ -1,5 +1,5 @@
 [Unit]
-Description=Freefall Voz: a conversa escondida com o Claude Code (ícone na barra de cima)
+Description=Freefall Voz: a voz do Claude numa tela invisível (ícone na barra de cima)
 After=graphical-session.target pipewire-pulse.service freefall-pc.service
 # As duas ligam e desligam juntas.
 BindsTo=freefall-pc.service
@@ -13,6 +13,4 @@ ExecStopPost=%h/.local/bin/falar voz-fim
 Environment=PYTHONUNBUFFERED=1
 # O programa se despede primeiro (fecha o microfone e o som); só depois o resto é encerrado.
 KillMode=mixed
-Restart=on-failure
-RestartSec=5
 TimeoutStopSec=15
