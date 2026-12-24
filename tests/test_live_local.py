@@ -182,8 +182,13 @@ def test_an_app_is_found_by_the_name_people_say(apps, monkeypatch):
 
 
 @in_loop
-async def test_open_runs_only_an_installed_app_or_a_web_address(apps):
+async def test_open_runs_only_an_installed_app_or_a_web_address(apps, monkeypatch):
     ran = []
+
+    async def no_windows(*args):
+        return ""
+
+    monkeypatch.setattr(opener, "wmctrl", no_windows)  # never the real screen
 
     async def run(*command):
         ran.append(command)
