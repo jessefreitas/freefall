@@ -22,7 +22,7 @@ alternar) if systemctl --user is-active -q "$PC"; then exec "$0" desligar; else 
 ligar)
 	[ -e "$APP/pronto" ] || exec "$0" entrar # na primeira vez, à vista
 	INICIO=$(date +%s)
-	aviso "Ligando a voz do Claude" "Leva uns 15 segundos."
+	aviso "Ligando a voz do Claude" "Leva até uns 40 segundos. Eu aviso quando puder falar."
 	systemctl --user reset-failed "$PC" "$VOZ" 2>/dev/null
 	systemctl --user start "$VOZ" # traz o PC junto
 	# Na primeira vez o GNOME pergunta qual tela compartilhar: até 3 minutos.
@@ -61,14 +61,12 @@ entrar)
 estado) systemctl --user is-active "$PC" ;;
 log) journalctl --user -u "$VOZ" -u "$PC" -o short -n "${2:-40}" --no-pager ;;
 voz-servico) # usado pelo systemd: a voz do Claude, numa tela que ninguém vê
-	Xvfb :77 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+	perfil
+	export DISPLAY=:77 XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=
+	Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 	sleep 0.5
-	(
-		perfil
-		export DISPLAY=:77 XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=
-		exec claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$SESSAO" >/dev/null 2>&1
-	) &
-	/usr/bin/python3 "$BOTOES" conversar
+	claude-desktop --ozone-platform=x11 --force-renderer-accessibility --freefall-voz "$SESSAO" >/dev/null 2>&1 &
+	/usr/bin/python3 "$BOTOES" conversar "$SESSAO"
 	fim=$?
 	[ $fim -eq 3 ] && rm -f "$APP/pronto" # uma pergunta que só a pessoa responde
 	exit $fim

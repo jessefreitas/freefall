@@ -25,8 +25,10 @@ FALAR = ("Falar com o Claude", "Talk to Claude")
 ENCERRAR = ("Encerrar chamada", "End call")
 ENTRAR = ("Continuar com", "Continue with", "Começar", "Get started")
 CONFIAR = ("Confiar no espaço de trabalho", "Trust workspace", "Trust this workspace")
+CAIXA = ("Prompt",)
+janela = None
 PERMITIR = ("Permitir", "Allow")
-PAPEIS = ("button", "push button", "toggle button", "link", "entry")
+PAPEIS = [Atspi.Role.BUTTON, Atspi.Role.TOGGLE_BUTTON, Atspi.Role.ENTRY]
 
 
 def escondido(pid):
@@ -38,23 +40,39 @@ def escondido(pid):
         return False
 
 
-def andar(no, fundo=0):
-    if no is None or fundo > 80:
+def paginas(no, fundo=0):
+    """As páginas dentro da janela. O app responde na hora o que há nelas; andar por tudo levaria mais de um segundo."""
+    if no is None or fundo > 14:
         return
-    yield no
-    for i in range(min(no.get_child_count(), 400)):
-        yield from andar(no.get_child_at_index(i), fundo + 1)
+    if no.get_role() == Atspi.Role.DOCUMENT_WEB:
+        yield no
+        return
+    for i in range(min(no.get_child_count(), 40)):
+        yield from paginas(no.get_child_at_index(i), fundo + 1)
+
+
+def copia():
+    """A janela da cópia. Guardada: perguntar a todos os programas abertos leva segundos se um deles está ocupado."""
+    global janela
+    if janela is None or not escondido(janela[0]):
+        mesa, janela = Atspi.get_desktop(0), None
+        for i in range(mesa.get_child_count()):
+            app = mesa.get_child_at_index(i)
+            if app and escondido(app.get_process_id()):
+                janela = (app.get_process_id(), app)
+    return janela and janela[1]
 
 
 def botoes():
-    mesa, achados = Atspi.get_desktop(0), []
-    for i in range(mesa.get_child_count()):
-        try:
-            app = mesa.get_child_at_index(i)
-            if app and escondido(app.get_process_id()):
-                achados += [n for n in andar(app) if n.get_role_name() in PAPEIS]
-        except GLib.Error:  # a página mudou no meio da leitura
-            continue
+    todos, algum = Atspi.CollectionMatchType.ALL, Atspi.CollectionMatchType.ANY
+    regra = Atspi.MatchRule.new(Atspi.StateSet.new([]), todos, {}, todos, PAPEIS, algum, [], todos, False)
+    achados = []
+    try:
+        for pagina in paginas(copia()):
+            if lista := pagina.get_collection_iface():
+                achados += lista.get_matches(regra, Atspi.CollectionSortOrder.CANONICAL, 0, True)
+    except GLib.Error:  # a página mudou no meio da leitura
+        pass
     return achados
 
 
@@ -93,24 +111,52 @@ def aviso(titulo, texto):
     subprocess.run(["notify-send", "-a", "Freefall", "-i", "freefall-voz", titulo, texto], check=False)
 
 
-def aberto():
-    mesa = Atspi.get_desktop(0)
-    return any(
-        (a := mesa.get_child_at_index(i)) and escondido(a.get_process_id()) for i in range(mesa.get_child_count())
-    )
-
-
-def acompanhar():
+def acompanhar(escondida):
     """Até a chamada acabar. Uma pergunta numa tela que ninguém vê pararia a conversa calada."""
     faltas, avisado = 0, False
     while faltas < 3:
         time.sleep(2)
         faltas = 0 if achar(ENCERRAR) else faltas + 1
-        pergunta = achar(PERMITIR) is not None
+        pergunta = escondida and achar(PERMITIR) is not None
         if pergunta and not avisado:
             print("error: o app pediu uma permissão", file=sys.stderr, flush=True)
             aviso("A assistente parou para pedir permissão", "Para responder: ícone, Preparar a voz do Claude.")
         avisado = pergunta
+
+
+def chegar(sessao, ate, a_vista):
+    """Espera o botão da voz na pasta da assistente.
+
+    O app às vezes perde o endereço enquanto carrega e fica na tela inicial: aí ele é pedido de novo.
+    0 pronto; 1 não deu; 3 falta uma resposta que só a pessoa dá, e a janela não está à vista.
+    """
+    fim, pedido, prontos = time.monotonic() + ate, time.monotonic(), 0
+    while time.monotonic() < fim:
+        time.sleep(0.4)
+        if achar((*ENTRAR, *CONFIAR)):
+            if not a_vista:
+                print("error: falta uma resposta sua na janela do Claude", file=sys.stderr)
+                return 3
+            pedido, prontos = time.monotonic(), 0
+        elif achar(FALAR):
+            prontos += 1
+            if prontos == 3:
+                return 0
+        elif achar(CAIXA) and time.monotonic() > pedido + 5:
+            subprocess.Popen(["claude-desktop", MARCA, sessao], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            pedido, prontos = time.monotonic(), 0
+        elif a_vista and time.monotonic() > pedido + 20 and copia() is None:
+            return 1  # a pessoa fechou a janela
+    print("error: o app do Claude não mostrou o botão da voz", file=sys.stderr)
+    return 1
+
+
+def falar():
+    if not apertar(FALAR, ENCERRAR, 30):
+        print("error: o botão da voz não respondeu", file=sys.stderr)
+        return False
+    print("listening", flush=True)
+    return True
 
 
 def entrar(sessao):
@@ -118,26 +164,23 @@ def entrar(sessao):
 
     Só vale como pronto depois de uma conversa que começou e foi encerrada por ela.
     """
-    fim, prontos, fora, pedido = time.monotonic() + 900, 0, 0, False
-    time.sleep(4)
-    while time.monotonic() < fim and aberto():
-        time.sleep(1)
-        prontos = prontos + 1 if achar(FALAR) and not achar(CONFIAR) else 0
-        fora = 0 if achar(ENTRAR) or len(botoes()) < 9 else fora + 1
-        if fora == 4 and not pedido and not achar(FALAR):  # acabou de entrar: agora a pasta da assistente
-            subprocess.Popen(["claude-desktop", MARCA, sessao], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            pedido = True
-        if prontos == 3:
-            subprocess.run(["systemctl", "--user", "start", "freefall-pc.service"], check=False)
-            if not apertar(FALAR, ENCERRAR, 30):
-                return 1
-            aviso("Fale com ela", "Peça para abrir a calculadora e responda às permissões. Depois, Encerrar chamada.")
-            faltas = 0
-            while faltas < 3:
-                time.sleep(1)
-                faltas = 0 if achar(ENCERRAR) else faltas + 1
-            return 0
-    return 1
+    if falta := chegar(sessao, 900, True):
+        return falta
+    subprocess.run(["systemctl", "--user", "start", "freefall-pc.service"], check=False)
+    if not falar():
+        return 1
+    aviso("Fale com ela", "Peça para abrir a calculadora e responda às permissões. Depois, Encerrar chamada.")
+    acompanhar(False)
+    return 0
+
+
+def conversar(sessao):
+    if falta := chegar(sessao, 60, False):
+        return falta
+    if not falar():
+        return 1
+    acompanhar(True)
+    return 0
 
 
 def main(pedido, *resto):
@@ -146,26 +189,9 @@ def main(pedido, *resto):
         for no in botoes():
             print(no.get_role_name(), "|", no.get_name())
         return 0
-    if pedido == "entrar":
-        return entrar(*resto)
     if pedido == "encerrar":
         return 0 if apertar(ENCERRAR, FALAR, 4) else 1
-    achado = esperar((*FALAR, *ENTRAR, *CONFIAR), 60)
-    if achado is None:
-        print("error: o app do Claude não abriu", file=sys.stderr)
-        return 1
-    if any((achado.get_name() or "").startswith(n) for n in ENTRAR):
-        print("error: falta entrar na conta do Claude (falar entrar)", file=sys.stderr)
-        return 3
-    if esperar(CONFIAR, 2):
-        print("error: falta dizer se a pasta da assistente é de confiança (falar entrar)", file=sys.stderr)
-        return 3
-    if not apertar(FALAR, ENCERRAR, 30):
-        print("error: o botão da voz não respondeu", file=sys.stderr)
-        return 1
-    print("listening", flush=True)
-    acompanhar()
-    return 0
+    return {"entrar": entrar, "conversar": conversar}[pedido](*resto)
 
 
 if __name__ == "__main__":
